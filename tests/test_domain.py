@@ -2,6 +2,7 @@ from datetime import date
 
 import pytest
 
+from schematools.domain.graph import objects as graph_objects
 from schematools.domain.graph.objects import (
     AdditionalRelation,
     Dataset,
@@ -21,7 +22,6 @@ from schematools.domain.graph.objects import (
     SemVer,
     Subresource,
     Table,
-    TableKind,
     TableRelation,
     Temporal,
     TemporalDimensionFields,
@@ -47,12 +47,6 @@ def materialized_graph(datasets, **kwargs):
         for version in dataset.versions:
             version.is_default = version.id == dataset.default_version
             for table in version.tables:
-                for field in table.fields:
-                    for projected in (field.nested_table, field.through_table):
-                        if projected is not None:
-                            projected.parent_table = table
-                            projected.parent_table_field = field
-            for table in version.get_tables(True, True):
                 wire_fields(table, table.fields)
     return DatasetGraph(datasets, **kwargs)
 
@@ -92,6 +86,103 @@ def test_dataset_graph_follows_materialized_edges():
     assert next(iter(profile.scopes)) is scope
     assert root.publisher is publisher
     assert scope.owner is publisher
+
+
+def test_reprs_use_identifiers_instead_of_expanding_cyclic_graph():
+    publisher = Publisher("agency", "Agency")
+    scopes = frozenset({Scope("public", "Public", owner=publisher)})
+    dataset = Dataset("roads", scopes=scopes, publisher=publisher)
+    table = Table("routes", dataset=dataset, scopes=scopes)
+    field = Field("id", table=table, scopes=scopes)
+    table.fields = table.identifier_fields = (field,)
+    version = DatasetVersion("v1", (table,), dataset=dataset)
+    dataset.versions = (version,)
+    export = Export("complete", "*", scopes, "csv", version, dataset=dataset)
+    version.exports = (export,)
+    profile = Profile("reader", "Reader", scopes)
+    profile_dataset = ProfileDataset(dataset, profile=profile)
+    profile_table = ProfileTable(table, Permission(PermissionLevel.READ), dataset=profile_dataset)
+    profile.datasets = {"roads": profile_dataset}
+    profile_dataset.tables = {"routes": profile_table}
+    relation = TableRelation(table, RelationKind.ONE_TO_MANY, (field,))
+    field.relation = relation
+    table.subresources = (Subresource(table, field),)
+    graph = DatasetGraph([dataset], publishers=[publisher], scopes=scopes, profiles=[profile])
+
+    assert repr(dataset) == (
+        "Dataset(id='roads', versions=('v1',), default_version_id=None, "
+        "scopes=('public',), publisher='agency')"
+    )
+    assert repr(version) == (
+        "DatasetVersion(id='v1', dataset='roads', tables=('routes',), exports=('complete',))"
+    )
+    assert repr(table) == (
+        "Table(id='routes', dataset='roads', fields=('id',), scopes=('public',))"
+    )
+    assert repr(field) == (
+        "Field(id='id', table='routes', parent_field=None, type='string', "
+        "relation='routes', subfields=(), scopes=('public',))"
+    )
+    assert repr(export) == (
+        "Export(name='complete', table_ids='*', scopes=('public',), filetype='csv', "
+        "version='v1', dataset='roads')"
+    )
+    assert repr(next(iter(scopes))) == "Scope(id='public', name='Public', owner='agency')"
+    assert repr(publisher) == "Publisher(id='agency', name='Agency')"
+    assert repr(profile) == (
+        "Profile(id='reader', name='Reader', scopes=('public',), datasets=('roads',))"
+    )
+    assert repr(profile_dataset) == (
+        "ProfileDataset(target='roads', profile='reader', tables=('routes',))"
+    )
+    assert repr(profile_table) == "ProfileTable(target='routes', dataset='roads')"
+    assert repr(relation) == (
+        "TableRelation(target='routes', kind='one-to-many', target_fields=('id',), "
+        "reverse=None, loose=False)"
+    )
+    assert repr(table.subresources[0]) == "Subresource(table='routes', field='id')"
+    assert repr(graph) == (
+        "DatasetGraph(datasets=('roads',), publishers=('agency',), "
+        "scopes=('public',), profiles=('reader',))"
+    )
+
+
+def test_reference_value_reprs_use_field_and_scope_ids():
+    dataset = Dataset("roads")
+    table = Table("routes", dataset=dataset)
+    start = Field("start", table=table)
+    end = Field("end", table=table)
+    dimensions = TemporalDimensionFields(start, end)
+    temporal = Temporal(start, {"valid": dimensions})
+    reverse = AdditionalRelation("children", table, table, start, related_dataset=dataset)
+    relation = TableRelation(table, RelationKind.ONE_TO_MANY, reverse=reverse)
+    auth = RowLevelAuthorisation(
+        (end,), start, {True: frozenset({Scope("z"), Scope("a")})}
+    )
+
+    assert repr(dimensions) == "TemporalDimensionFields(start='start', end='end')"
+    assert repr(temporal) == (
+        "Temporal(identifier_field='start', dimensions={'valid': ('start', 'end')})"
+    )
+    assert repr(reverse) == (
+        "AdditionalRelation(id='children', parent_table='routes', related_table='routes', "
+        "related_field='start', format='summary', related_dataset='roads')"
+    )
+    assert repr(relation) == (
+        "TableRelation(target='routes', kind='one-to-many', target_fields=None, "
+        "reverse='children', loose=False)"
+    )
+    assert repr(auth) == (
+        "RowLevelAuthorisation(targets=('end',), source='start', auth_map={True: ('a', 'z')})"
+    )
+    assert repr(start) == (
+        "Field(id='start', table='routes', parent_field=None, type='string', "
+        "relation=None, subfields=(), scopes=())"
+    )
+    assert repr(Scope("public")) == "Scope(id='public', name='', owner=None)"
+    assert repr(dataset) == (
+        "Dataset(id='roads', versions=(), default_version_id=None, scopes=(), publisher=None)"
+    )
 
 
 def test_dataset_local_table_lookup_uses_selected_version():
@@ -192,14 +283,12 @@ def test_dataset_graph_construction_does_not_validate_or_wire_references():
     assert not version.is_default
 
 
-def test_dataset_graph_materializes_many_to_many_through_table():
+def test_dataset_graph_preserves_many_to_many_relation_without_through_table():
     dataset = Dataset("network")
-    through_table = Table("roads_areas", dataset=dataset)
     root_table = Table("roads", dataset=dataset)
     relation = TableRelation(
         target=Table("areas", dataset=dataset),
         kind=RelationKind.MANY_TO_MANY,
-        through_table=through_table,
     )
     source = Field(
         "related_areas",
@@ -209,7 +298,7 @@ def test_dataset_graph_materializes_many_to_many_through_table():
     root_table.fields = (source,)
     target_table = relation.target
     dataset.versions = (
-        DatasetVersion("v1", (root_table, target_table, through_table), dataset=dataset),
+        DatasetVersion("v1", (root_table, target_table), dataset=dataset),
     )
 
     graph = materialized_graph([dataset])
@@ -218,7 +307,6 @@ def test_dataset_graph_materializes_many_to_many_through_table():
     assert source.relation is relation
     assert source.relation.target is target_table
     assert relation.kind is RelationKind.MANY_TO_MANY
-    assert relation.through_table is through_table
 
 
 def test_field_owns_a_self_relation():
@@ -544,32 +632,33 @@ def test_resolved_temporal_relation_and_reverse_navigation(domain_dataset):
     assert source.related_dataset_ids == {"cityAreas"}
 
 
-def test_materialized_nested_and_through_tables_are_reused(domain_dataset):
+def test_nested_and_through_table_projections_are_not_domain_nodes(domain_dataset):
     table = domain_dataset.tables[0]
-    nested = Table("areaParts_items", kind=TableKind.NESTED, dataset=domain_dataset)
-    through = Table("areaParts_links", kind=TableKind.THROUGH, dataset=domain_dataset)
-    nested_field = Field(
-        "items", table=table, type="array", item_type="object", nested_table=nested
-    )
-    m2m = Field(
-        "links",
-        table=table,
-        type="array",
-        relation=TableRelation(table, RelationKind.MANY_TO_MANY, through_table=through),
-    )
-    table.fields += (nested_field, m2m)
+    nested_field = Field("items", table=table, type="array", item_type="object")
+    relation = TableRelation(table, RelationKind.MANY_TO_MANY)
+    related_field = Field("links", table=table, relation=relation)
+    table.fields += (nested_field, related_field)
     version = domain_dataset.versions[0]
-    assert version.nested_tables == [nested]
-    assert version.through_tables == [through]
-    assert table.kind is TableKind.REGULAR
-    assert nested.kind is TableKind.NESTED
-    assert through.kind is TableKind.THROUGH
-    assert version.get_table_by_id("areaParts_items") is nested
-    assert version.get_table_by_id("areaParts_links") is through
-    assert nested_field.nested_table is nested
-    assert m2m.through_table is through
     graph = materialized_graph([domain_dataset], scopes=table.scopes)
-    assert graph.get_dataset(domain_dataset.id).nested_tables == [nested]
+    assert graph.get_dataset(domain_dataset.id).tables == [table]
+    assert version.get_table_by_id(table.id) is table
+    with pytest.raises(DatasetTableNotFound):
+        version.get_table_by_id("areaParts_items")
+    with pytest.raises(DatasetTableNotFound):
+        version.get_table_by_id("areaParts_links")
+    assert nested_field.is_array_of_objects
+    assert related_field.relation is relation
+    assert related_field.related_table is table
+    assert not hasattr(graph_objects, "TableKind")
+    for cls, removed in (
+        (Field, ("nested_table", "through_table")),
+        (Table, ("kind", "parent_table", "parent_table_field", "through_fields")),
+        (TableRelation, ("through_table",)),
+        (DatasetVersion, ("nested_tables", "through_tables")),
+        (Dataset, ("nested_tables", "through_tables", "view_sql")),
+    ):
+        for attribute in removed:
+            assert not hasattr(cls, attribute)
 
 
 def test_profiles_permissions_exports_and_row_authorisation(domain_dataset):
@@ -592,7 +681,7 @@ def test_profiles_permissions_exports_and_row_authorisation(domain_dataset):
         mandatory_filtersets=(("name",),),
     )
     profile_dataset.tables = {table.id: profile_table}
-    export = Export("areas", (table,), table.scopes, "csv", version, dataset=domain_dataset)
+    export = Export("areas", (table.id,), table.scopes, "csv", version, dataset=domain_dataset)
     version.exports = (export,)
     table.rla = RowLevelAuthorisation((field,), field, {True: table.scopes})
     graph = DatasetGraph([domain_dataset], scopes=table.scopes, profiles=[profile])
@@ -604,7 +693,7 @@ def test_profiles_permissions_exports_and_row_authorisation(domain_dataset):
     assert transform is not None
     assert transform("abcdef") == "abc"
     assert export.is_public
-    assert export.tables == (table,)
+    assert export.table_ids == (table.id,)
     assert table.rla.source is field
     assert table.rla.auth_map[True] is table.scopes
 
@@ -635,7 +724,7 @@ def test_materialized_context_does_not_require_ancestor_navigation(domain_datase
     assert reverse.related_field is field
     assert export.dataset is domain_dataset
     assert export.version is version
-    assert export.tables == (table,)
+    assert export.table_ids == (table.id,)
     assert str(export) == "<Export: areaParts (csv) for cityAreas v2 with scopes OPENBAAR>"
 
 
@@ -772,14 +861,11 @@ def test_field_structure_classification(domain_dataset, field_type, item_type, e
 def test_loose_temporal_relation_uses_direct_identifier_references(domain_dataset):
     target = domain_dataset.tables[0]
     source = Table("roads", dataset=domain_dataset)
-    through = Table("roadAreas", dataset=domain_dataset, kind=TableKind.THROUGH)
     field = Field(
         "area",
         type="string",
         table=source,
-        relation=TableRelation(
-            target, RelationKind.ONE_TO_MANY, through_table=through, loose=True
-        ),
+        relation=TableRelation(target, RelationKind.ONE_TO_MANY, loose=True),
     )
     assert field.is_loose_relation
     assert field.related_fields == target.identifier_fields[:1]
@@ -787,7 +873,7 @@ def test_loose_temporal_relation_uses_direct_identifier_references(domain_datase
     source.fields = (field,)
     version = domain_dataset.versions[0]
     version.tables += (source,)
-    assert version.through_tables == [through]
+    assert version.tables == (target, source)
     DatasetGraph([domain_dataset], scopes=target.scopes)
 
 

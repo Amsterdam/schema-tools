@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import date
+from datetime import date, datetime
 from enum import Enum
 from types import MappingProxyType
 from typing import Any, ClassVar, Literal, NamedTuple, Protocol, TypeVar
@@ -34,6 +34,7 @@ class Field:
     required: bool = dataclass_field(default=False, kw_only=True)
     format: str | None = dataclass_field(default=None, kw_only=True)
     multipleof: float | None = dataclass_field(default=None, kw_only=True)
+    enum: tuple[Any, ...] | None = dataclass_field(default=None, kw_only=True)
     faker: Faker | None = dataclass_field(default=None, kw_only=True)
     provenance: str | None = dataclass_field(default=None, kw_only=True)
     crs_override: str | None = dataclass_field(default=None, kw_only=True)
@@ -42,7 +43,16 @@ class Field:
     item_definition: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
     constraints: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
     filter_scopes: frozenset[Scope] = dataclass_field(default=frozenset(), kw_only=True)
-    nested_table: Table | None = dataclass_field(default=None, kw_only=True, repr=False)
+
+    def __repr__(self) -> str:
+        return (
+            f"Field(id={self.id!r}, table={self.table.id!r}, "
+            f"parent_field={self.parent_field.id if self.parent_field else None!r}, "
+            f"type={self.type!r}, "
+            f"relation={self.relation.target.id if self.relation else None!r}, "
+            f"subfields={tuple(field.id for field in self.subfields)!r}, "
+            f"scopes={tuple(sorted(scope.id for scope in self.scopes))!r})"
+        )
 
     @property
     def shortname(self) -> str:
@@ -143,10 +153,6 @@ class Field:
         return self.is_object and self.relation is None
 
     @property
-    def through_table(self) -> Table | None:
-        return self.relation.through_table if self.relation is not None else None
-
-    @property
     def relation_attributes(self) -> set[str]:
         target = self.related_table
         return {field.id for field in self.subfields} - set(target.identifier) if target else set()
@@ -167,12 +173,6 @@ class Field:
         raise DatasetFieldNotFound(f"Subfield {field_id!r} does not exist in {self.id!r}.")
 
 
-class TableKind(Enum):
-    REGULAR = "Regular"
-    THROUGH = "Through"
-    NESTED = "Nested"
-
-
 class TableStatus(Enum):
     stable = "stable"
     under_development = "under_development"
@@ -188,8 +188,6 @@ class Table:
     scopes: frozenset[Scope] = frozenset()
     dataset: Dataset = dataclass_field(kw_only=True, repr=False)
     related_datasets: tuple[Dataset, ...] = dataclass_field(default=(), kw_only=True, repr=False)
-    parent_table: Table | None = dataclass_field(default=None, kw_only=True, repr=False)
-    parent_table_field: Field | None = dataclass_field(default=None, kw_only=True, repr=False)
     version: SemVer = dataclass_field(default_factory=lambda: SemVer("1"), kw_only=True)
     title: str | None = dataclass_field(default=None, kw_only=True)
     description: str | None = dataclass_field(default=None, kw_only=True)
@@ -205,8 +203,6 @@ class Table:
         default=None, kw_only=True, repr=False
     )
     main_geometry_explicit: bool = dataclass_field(default=False, kw_only=True)
-    kind: TableKind = dataclass_field(default=TableKind.REGULAR, kw_only=True)
-    through_fields: tuple[Field, Field] | None = dataclass_field(default=None, kw_only=True)
     subresources: tuple[Subresource, ...] = dataclass_field(default=(), kw_only=True)
     additional_relations: tuple[AdditionalRelation, ...] = dataclass_field(
         default=(), kw_only=True
@@ -217,9 +213,12 @@ class Table:
     metadata: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
     schema_metadata: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.kind, TableKind):
-            raise TypeError(f"kind must be a TableKind, got {self.kind!r}.")
+    def __repr__(self) -> str:
+        return (
+            f"Table(id={self.id!r}, dataset={self.dataset.id!r}, "
+            f"fields={tuple(field.id for field in self.fields)!r}, "
+            f"scopes={tuple(sorted(scope.id for scope in self.scopes))!r})"
+        )
 
     @property
     def shortname(self) -> str:
@@ -291,6 +290,7 @@ class DatasetVersion:
     tables: tuple[Table, ...] = ()
     Status: ClassVar[type[VersionStatus]] = VersionStatus
     dataset: Dataset = dataclass_field(kw_only=True, repr=False)
+    semantic_version: SemVer | None = dataclass_field(default=None, kw_only=True)
     status: VersionStatus = dataclass_field(default=VersionStatus.stable, kw_only=True)
     is_default: bool = dataclass_field(default=False, kw_only=True)
     enable_api: bool = dataclass_field(default=False, kw_only=True)
@@ -300,47 +300,31 @@ class DatasetVersion:
     exports: tuple[Export, ...] = dataclass_field(default=(), kw_only=True)
     metadata: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
 
+    def __repr__(self) -> str:
+        return (
+            f"DatasetVersion(id={self.id!r}, dataset={self.dataset.id!r}, "
+            f"tables={tuple(table.id for table in self.tables)!r}, "
+            f"exports={tuple(export.name for export in self.exports)!r})"
+        )
+
     @property
     def version(self) -> str:
         return self.id
 
-    @property
-    def nested_tables(self) -> list[Table]:
-        return [
-            field.nested_table
-            for table in self.tables
-            for field in table.fields
-            if field.nested_table is not None
-        ]
+    def get_tables(self) -> list[Table]:
+        return list(self.tables)
 
-    @property
-    def through_tables(self) -> list[Table]:
-        return [
-            field.through_table
-            for table in self.tables
-            for field in table.fields
-            if field.through_table is not None
-        ]
-
-    def get_tables(
-        self, include_nested: bool = False, include_through: bool = False
-    ) -> list[Table]:
-        return [
-            *self.tables,
-            *(self.nested_tables if include_nested else ()),
-            *(self.through_tables if include_through else ()),
-        ]
-
-    def get_table_by_id(
-        self,
-        table_id: str,
-        include_nested: bool = True,
-        include_through: bool = True,
-    ) -> Table:
-        for table in self.get_tables(include_nested, include_through):
+    def get_table_by_id(self, table_id: str) -> Table:
+        for table in self.tables:
             if table.id == table_id:
                 return table
         raise DatasetTableNotFound(f"Table {table_id!r} does not exist in version {self.id!r}.")
+
+
+@dataclass(frozen=True, slots=True)
+class ContactPoint:
+    name: str | None = None
+    email: str | None = None
 
 
 @dataclass(slots=True, eq=False)
@@ -350,12 +334,27 @@ class Dataset:
     default_version_id: str | None = None
     scopes: frozenset[Scope] = frozenset()
     publisher: Publisher | None = None
+    owner: str | None = dataclass_field(default=None, kw_only=True)
+    creator: str | None = dataclass_field(default=None, kw_only=True)
+    authorization_grantor: str | None = dataclass_field(default=None, kw_only=True)
+    date_created: datetime | None = dataclass_field(default=None, kw_only=True)
+    theme: tuple[str, ...] = dataclass_field(default=(), kw_only=True)
+    keywords: tuple[str, ...] = dataclass_field(default=(), kw_only=True)
+    contact_point: ContactPoint | None = dataclass_field(default=None, kw_only=True)
     title: str | None = dataclass_field(default=None, kw_only=True)
     description: str | None = dataclass_field(default=None, kw_only=True)
     license: str | None = dataclass_field(default=None, kw_only=True)
     crs: str | None = dataclass_field(default=None, kw_only=True)
-    view_sql: str | None = dataclass_field(default=None, kw_only=True)
     metadata: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
+
+    def __repr__(self) -> str:
+        return (
+            f"Dataset(id={self.id!r}, "
+            f"versions={tuple(version.id for version in self.versions)!r}, "
+            f"default_version_id={self.default_version_id!r}, "
+            f"scopes={tuple(sorted(scope.id for scope in self.scopes))!r}, "
+            f"publisher={self.publisher.id if self.publisher else None!r})"
+        )
 
     @property
     def default_version(self) -> str:
@@ -380,45 +379,21 @@ class Dataset:
     def get_tables(
         self,
         version: str | None = None,
-        include_nested: bool = False,
-        include_through: bool = False,
     ) -> list[Table]:
-        return self.get_version(version or self.default_version).get_tables(
-            include_nested, include_through
-        )
+        return self.get_version(version or self.default_version).get_tables()
 
-    def get_all_tables(
-        self, include_nested: bool = False, include_through: bool = False
-    ) -> list[Table]:
-        """Return distinct table nodes in version order, not physical SQL tables."""
+    def get_all_tables(self) -> list[Table]:
+        """Return distinct authored table nodes in version order."""
         return list(
             dict.fromkeys(
                 table
                 for version in self.versions
-                for table in version.get_tables(include_nested, include_through)
+                for table in version.tables
             )
         )
 
-    def get_table_by_id(
-        self,
-        table_id: str,
-        version: str | None = None,
-        include_nested: bool = True,
-        include_through: bool = True,
-    ) -> Table:
-        return self.get_version(version or self.default_version).get_table_by_id(
-            table_id,
-            include_nested,
-            include_through,
-        )
-
-    @property
-    def nested_tables(self) -> list[Table]:
-        return self.get_version(self.default_version).nested_tables
-
-    @property
-    def through_tables(self) -> list[Table]:
-        return self.get_version(self.default_version).through_tables
+    def get_table_by_id(self, table_id: str, version: str | None = None) -> Table:
+        return self.get_version(version or self.default_version).get_table_by_id(table_id)
 
     @property
     def related_dataset_schema_ids(self) -> set[str]:
@@ -431,6 +406,9 @@ class Publisher:
     name: str = ""
     metadata: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
 
+    def __repr__(self) -> str:
+        return f"Publisher(id={self.id!r}, name={self.name!r})"
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Scope:
@@ -440,6 +418,12 @@ class Scope:
     production_package: str = ""
     non_production_package: str = ""
     metadata: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
+
+    def __repr__(self) -> str:
+        return (
+            f"Scope(id={self.id!r}, name={self.name!r}, "
+            f"owner={self.owner.id if self.owner else None!r})"
+        )
 
     def __str__(self) -> str:
         return self.id
@@ -459,6 +443,13 @@ class Profile:
     datasets: Mapping[str, ProfileDataset] = dataclass_field(default_factory=dict, kw_only=True)
     metadata: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
 
+    def __repr__(self) -> str:
+        return (
+            f"Profile(id={self.id!r}, name={self.name!r}, "
+            f"scopes={tuple(sorted(scope.id for scope in self.scopes))!r}, "
+            f"datasets={tuple(dataset.id for dataset in self.datasets.values())!r})"
+        )
+
 
 class RelationKind(Enum):
     """Cardinality/type using the schema's relation terminology."""
@@ -474,10 +465,22 @@ class TableRelation:
 
     target: Table
     kind: RelationKind
-    through_table: Table | None = None
     target_fields: tuple[Field, ...] | None = None
     reverse: AdditionalRelation | None = None
     loose: bool = False
+
+    def __repr__(self) -> str:
+        target_fields = (
+            tuple(field.id for field in self.target_fields)
+            if self.target_fields is not None
+            else None
+        )
+        return (
+            f"TableRelation(target={self.target.id!r}, kind={self.kind.value!r}, "
+            f"target_fields={target_fields!r}, "
+            f"reverse={self.reverse.id if self.reverse else None!r}, "
+            f"loose={self.loose!r})"
+        )
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, RelationKind):
@@ -488,11 +491,22 @@ class TemporalDimensionFields(NamedTuple):
     start: Field
     end: Field
 
+    def __repr__(self) -> str:
+        return f"TemporalDimensionFields(start={self.start.id!r}, end={self.end.id!r})"
+
 
 @dataclass(slots=True)
 class Temporal:
     identifier_field: Field
     dimensions: Mapping[str, TemporalDimensionFields] = dataclass_field(default_factory=dict)
+
+    def __repr__(self) -> str:
+        dimensions = {
+            name: (fields.start.id, fields.end.id) for name, fields in self.dimensions.items()
+        }
+        return (
+            f"Temporal(identifier_field={self.identifier_field.id!r}, dimensions={dimensions!r})"
+        )
 
     @property
     def identifier(self) -> str:
@@ -507,6 +521,9 @@ class Subresource(NamedTuple):
     table: Table
     field: Field
 
+    def __repr__(self) -> str:
+        return f"Subresource(table={self.table.id!r}, field={self.field.id!r})"
+
 
 @dataclass(slots=True, eq=False)
 class AdditionalRelation:
@@ -516,6 +533,13 @@ class AdditionalRelation:
     related_field: Field
     format: Literal["summary", "embedded"] = "summary"
     related_dataset: Dataset = dataclass_field(kw_only=True, repr=False)
+
+    def __repr__(self) -> str:
+        return (
+            f"AdditionalRelation(id={self.id!r}, parent_table={self.parent_table.id!r}, "
+            f"related_table={self.related_table.id!r}, related_field={self.related_field.id!r}, "
+            f"format={self.format!r}, related_dataset={self.related_dataset.id!r})"
+        )
 
     def is_reverse_relation(self, field: Field) -> bool:
         return self.related_field is field
@@ -527,6 +551,16 @@ class RowLevelAuthorisation:
     source: Field
     auth_map: Mapping[bool, frozenset[Scope]]
 
+    def __repr__(self) -> str:
+        auth_map = {
+            value: tuple(sorted(scope.id for scope in scopes))
+            for value, scopes in self.auth_map.items()
+        }
+        return (
+            f"RowLevelAuthorisation(targets={tuple(field.id for field in self.targets)!r}, "
+            f"source={self.source.id!r}, auth_map={auth_map!r})"
+        )
+
 
 @dataclass(slots=True)
 class ProfileDataset:
@@ -536,6 +570,12 @@ class ProfileDataset:
     )
     tables: Mapping[str, ProfileTable] = dataclass_field(default_factory=dict)
     profile: Profile = dataclass_field(kw_only=True, repr=False)
+
+    def __repr__(self) -> str:
+        return (
+            f"ProfileDataset(target={self.target.id!r}, profile={self.profile.id!r}, "
+            f"tables={tuple(table.id for table in self.tables.values())!r})"
+        )
 
     @property
     def id(self) -> str:
@@ -550,6 +590,9 @@ class ProfileTable:
     mandatory_filtersets: tuple[tuple[str, ...], ...] = ()
     dataset: ProfileDataset = dataclass_field(kw_only=True, repr=False)
 
+    def __repr__(self) -> str:
+        return f"ProfileTable(target={self.target.id!r}, dataset={self.dataset.id!r})"
+
     @property
     def id(self) -> str:
         return self.target.id
@@ -561,11 +604,19 @@ ExportFileType = Literal["csv", "jsonl", "gpkg", "geojson"]
 @dataclass(slots=True)
 class Export:
     name: str
-    tables: tuple[Table, ...]
+    table_ids: tuple[str, ...] | Literal["*"]
     scopes: frozenset[Scope]
     filetype: ExportFileType
     version: DatasetVersion
     dataset: Dataset = dataclass_field(kw_only=True, repr=False)
+
+    def __repr__(self) -> str:
+        return (
+            f"Export(name={self.name!r}, table_ids={self.table_ids!r}, "
+            f"scopes={tuple(sorted(scope.id for scope in self.scopes))!r}, "
+            f"filetype={self.filetype!r}, version={self.version.id!r}, "
+            f"dataset={self.dataset.id!r})"
+        )
 
     @classmethod
     def from_table(
@@ -579,7 +630,7 @@ class Export:
     ) -> Export:
         if not any(table is item for item in version.tables):
             raise DatasetTableNotFound(f"Table {table.id!r} is not in version {version.id!r}.")
-        return cls(table.id, (table,), frozenset(scopes), filetype, version, dataset=dataset)
+        return cls(table.id, (table.id,), frozenset(scopes), filetype, version, dataset=dataset)
 
     def __str__(self) -> str:
         scopes = ", ".join(sorted(scope.name for scope in self.scopes))
@@ -587,10 +638,6 @@ class Export:
             f"<Export: {self.name} ({self.filetype}) for {self.dataset.id} "
             f"{self.version.id} with scopes {scopes}>"
         )
-
-    @property
-    def table_ids(self) -> list[str]:
-        return [table.id for table in self.tables]
 
     @property
     def is_public(self) -> bool:
@@ -634,6 +681,13 @@ class DatasetGraph:
         self.publishers = _index_by_id(publishers, "publisher")
         self.scopes = _index_by_id(scopes, "scope")
         self.profiles = _index_by_id(profiles, "profile")
+
+    def __repr__(self) -> str:
+        return (
+            f"DatasetGraph(datasets={tuple(self.datasets)!r}, "
+            f"publishers={tuple(self.publishers)!r}, "
+            f"scopes={tuple(self.scopes)!r}, profiles={tuple(self.profiles)!r})"
+        )
 
     def __iter__(self) -> Iterator[Dataset]:
         return iter(self.datasets.values())
