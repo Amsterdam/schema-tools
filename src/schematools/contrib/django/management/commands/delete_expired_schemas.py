@@ -13,11 +13,11 @@ from schematools.contrib.django.models import Dataset, DatasetTable
 
 class Command(BaseCommand):
     help = (
-        "Delete datasets and tables whose delete_date is more than 29 days in the past"
+        "Delete datasets and tables whose delete_date is more than 6 days in the past"
     )
 
     def handle(self, *args, **options):
-        cutoff = timezone.now() - timedelta(days=30)
+        cutoff = timezone.now() - timedelta(days=7)
 
         expired_datasets = Dataset.objects.filter(
             delete_date__isnull=False,
