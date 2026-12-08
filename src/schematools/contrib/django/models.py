@@ -159,6 +159,9 @@ class Dataset(models.Model):
 
     name = models.CharField(_("Name"), unique=True, max_length=50)
     schema_data = models.TextField(_("Amsterdam Schema Contents"), validators=[validate_json])
+    graph_snapshot = models.TextField(
+        _("Graph snapshot"), validators=[validate_json], null=True, blank=True
+    )
     view_data = models.TextField(_("View SQL"), blank=True, null=True)
     default_version = models.CharField(_("Default version"), default="v1")
 
@@ -585,6 +588,7 @@ class Scope(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
     name = models.CharField(max_length=100)
     schema_data = models.TextField(_("Amsterdam Schema Contents"), validators=[validate_json])
+    schema_ref = models.TextField(_("Schema reference"), null=True, blank=True, unique=True)
 
     def __str__(self):
         return self.name
