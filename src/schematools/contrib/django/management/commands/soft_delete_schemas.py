@@ -55,6 +55,7 @@ class Command(BaseCommand):
                 self.stdout.write(f"Added delete date to table {name}")
 
         for dataset in dataset_qs:
-            dataset.delete_date = timezone.now()
-            dataset.save(update_fields=["delete_date"])
-            self.stdout.write(f"Added delete date to dataset {dataset}")
+            if dataset.delete_date is None:
+                dataset.delete_date = timezone.now()
+                dataset.save(update_fields=["delete_date"])
+                self.stdout.write(f"Added delete date to dataset {dataset}")
