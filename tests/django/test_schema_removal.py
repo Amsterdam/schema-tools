@@ -125,6 +125,54 @@ def test_hard_delete_schema_and_tables(here, capsys):
     assert "Deleted datasets verblijfsobjecten" in captured.out
     assert "verblijfsobjecten_verblijfsobjecten_v1" in captured.out
 
+@pytest.mark.django_db
+def test_delete_date_overwrite(here, capsys):
+    """Prove that existing delete dates are not overwritten by soft_delete_schemas command"""
+    verblijfsobjecten_json_path = here / "files/datasets/verblijfsobjecten.json"
+    gebieden_json_path = here / "files/datasets/gebieden.json"
+    args = [
+        verblijfsobjecten_json_path,
+        gebieden_json_path,
+    ]
+
+    call_command("import_schemas", *args, create_tables=True)
+    assert models.Dataset.objects.count() == 2
+    assert models.DatasetVersion.objects.count() == 2
+    assert models.DatasetTable.objects.count() == 7
+
+    for ds in models.Dataset.objects.all():
+        factory = DjangoModelFactory(ds)
+        for table_schema in ds.schema.tables:
+            assert factory.build_model(table_schema).objects.count() == 0
+
+    # Add delete_date to dataset and tables
+    call_command("soft_delete_schemas", "verblijfsobjecten", "gebieden")
+
+    captured = capsys.readouterr()
+    assert "Added delete date to dataset gebieden" in captured.out
+    assert "Added delete date to table gebieden_buurten_v1" in captured.out
+    assert "Added delete date to table verblijfsobjecten_verblijfsobjecten_v1" in captured.out
+    assert "Added delete date to dataset verblijfsobjecten" in captured.out
+
+    # Store the original delete dates
+    dataset_delete_dates = {
+        ds.name: ds.delete_date
+        for ds in models.Dataset.objects.all()
+    }
+
+    table_delete_dates = {
+        table.db_table: table.delete_date
+        for table in models.DatasetTable.objects.all()
+    }
+
+    call_command("soft_delete_schemas", "verblijfsobjecten", "gebieden")
+
+    for ds in models.Dataset.objects.all():
+        assert ds.delete_date == dataset_delete_dates[ds.name]
+
+    for table in models.DatasetTable.objects.all():
+        assert table.delete_date == table_delete_dates[table.db_table]
+
 
 def test_soft_delete_schema_reports_unknown_schema_with_hint(monkeypatch):
     command = soft_delete_schemas.Command(stdout=StringIO())
