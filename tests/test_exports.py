@@ -106,9 +106,9 @@ class TestExports:
                 connection.execute(text("CREATE EXTENSION postgis"))
                 connection.commit()
         yield engine
+        engine.dispose()
         if not sqlalchemy_keep_db:
             sqlalchemy_utils.functions.drop_database(engine.url)
-        engine.dispose()
 
     @pytest.fixture
     def storage_client(self):
