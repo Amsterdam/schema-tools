@@ -96,7 +96,10 @@ including cycles and shared object identities. Retrieval and resolution failures
 are reported explicitly; consumers receive a finished graph, not partially
 loaded objects.
 
-`DatasetGraph` is the root aggregate for the resolved graph and shared identities;
+The database graph_snapshot contract defines the catalog adapter's persistent
+read/write projection, legacy limitations, and metadata-only import integration.
+
+`Graph` is the root aggregate for the resolved graph and shared identities;
 `Dataset` owns dataset-local meaning. Graph construction indexes supplied nodes
 without resolving their references. Domain objects express behavior through
 their state and direct relationships, with no loader, repository, or
@@ -108,7 +111,7 @@ means it does not apply, not that loading is unfinished.
 One shared projection module describes the PostgreSQL/PostGIS layout within the
 same bounded context as Graph; it does not introduce a separate
 relational-storage bounded context. Its physical model remains outside
-`DatasetGraph`. Generated nested/through tables and synthetic storage columns are
+`Graph`. Generated nested/through tables and synthetic storage columns are
 projection objects, not authored graph nodes.
 
 Planning owns physical names, tables, columns/types, keys, relationships, deployed
@@ -161,7 +164,7 @@ contain neither live connections nor ORM classes.
 
 The [schema changes](DOMAIN-GLOSSARY.md#schema-changes) domain module in the Graph
 context decides compatibility and coordinated table migration, reset, or skip
-actions. It remains outside `DatasetGraph`. Shared relational projection planning
+actions. It remains outside `Graph`. Shared relational projection planning
 owns the intended layout; schema-change planning decides what to do when that
 layout changes. The Django adapter owns migration autodetection, model states,
 app-registry handling, SQL generation, and execution.
@@ -263,7 +266,7 @@ request-access-policy evaluation or field-value transformations.
 Database scope/profile rules and scope-to-role normalization are separate from
 request-access-policy evaluation. Permission application uses the shared
 relational projection's physical mappings and executes database changes outside
-`DatasetGraph`; the operations vocabulary does not introduce a new bounded context.
+`Graph`; the operations vocabulary does not introduce a new bounded context.
 
 ## Exports ownership
 

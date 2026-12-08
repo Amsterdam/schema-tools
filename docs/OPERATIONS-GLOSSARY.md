@@ -42,7 +42,7 @@ for **[Datasets](DOMAIN-GLOSSARY.md#definitions)**.
 **Database table**:
 Physical storage for records described by a **[Table](DOMAIN-GLOSSARY.md#definitions)**,
 or for a **Nested table** or **Through table**. Multiple
-**[Table versions](DOMAIN-GLOSSARY.md#definitions)** can share one **Database table**.
+**[Dataset versions](DOMAIN-GLOSSARY.md#definitions)** can share one **Database table**, each major **[Table version](DOMAIN-GLOSSARY.md#definitions)** is reflected in one **Dataset table**.
 
 **Database column**:
 A property stored in a **Database table**, representing a
