@@ -15,11 +15,11 @@ from schematools.domain.graph.objects import (
     AdditionalRelation,
     ContactPoint,
     Dataset,
-    DatasetGraph,
     DatasetVersion,
     Export,
     Faker,
     Field,
+    Graph,
     Permission,
     PermissionLevel,
     Profile,
@@ -51,13 +51,13 @@ from schematools.exceptions import (
 from schematools.naming import to_snake_case, toCamelCase
 
 
-class DatasetGraphRepository(Protocol):
-    def materialize(self) -> DatasetGraph: ...
+class GraphRepository(Protocol):
+    def materialize(self) -> Graph: ...
 
     def clear(self) -> None: ...
 
 
-class JsonDatasetGraphRepository:
+class JsonGraphRepository:
     """Materialize and cache the complete graph from a JSON repository."""
 
     def __init__(self, repository_root: Path | str | URL):
@@ -88,9 +88,9 @@ class JsonDatasetGraphRepository:
                     )
                 raise FileNotFoundError(self._dataset_location)
 
-        self._graph: DatasetGraph | None = None
+        self._graph: Graph | None = None
 
-    def materialize(self) -> DatasetGraph:
+    def materialize(self) -> Graph:
         if self._graph is None:
             reader = _JsonRepositoryReader(
                 self._repository_location,
@@ -109,6 +109,136 @@ class JsonDatasetGraphRepository:
 
     def clear(self) -> None:
         self._graph = None
+
+
+class DatabaseGraphRepository:
+    """Cache the complete catalog definition, not the physical database state."""
+
+    def __init__(self) -> None:
+        self._graph: Graph | None = None
+
+    def materialize(self) -> Graph:
+        if self._graph is None:
+            datasets = {}
+            version_tables = {}
+            publishers = []
+            scopes = []
+            profiles = []
+            seen_ids: set[tuple[str, str]] = set()
+            for kind, row_id, encoded, snapshot, scope_ref in self._read_catalog():
+                try:
+                    data = json.loads(snapshot if snapshot is not None else encoded)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"Invalid {kind} snapshot {row_id!r}: {exc}") from exc
+                if not isinstance(data, dict):
+                    raise ValueError(
+                        f"Invalid {kind} snapshot {row_id!r}: expected a JSON object."
+                    )
+                if kind == "dataset":
+                    tables = {}
+                    if snapshot is not None:
+                        if (
+                            data.get("formatVersion") != 1
+                            or not isinstance(data.get("dataset"), dict)
+                            or not isinstance(data.get("tables"), dict)
+                        ):
+                            raise ValueError(
+                                f"Invalid dataset snapshot {row_id!r}: expected formatVersion "
+                                "1 with dataset and tables objects."
+                            )
+                        tables = data["tables"]
+                        data = data["dataset"]
+                    self._check_duplicate("dataset", data, seen_ids)
+                    datasets[data["id"]] = data
+                    legacy_table_keys = set()
+                    for version_id, version in data["versions"].items():
+                        resolved_tables = []
+                        for table in version["tables"]:
+                            if "$ref" in table:
+                                try:
+                                    table = tables[table["$ref"]]
+                                except KeyError as exc:
+                                    raise DatasetTableNotFound(
+                                        f"Dataset {data['id']!r} version {version_id!r} "
+                                        f"has no stored table ref {table['$ref']!r}."
+                                    ) from exc
+                            if snapshot is None:
+                                table_key = (table["id"], table["version"])
+                                if table_key in legacy_table_keys:
+                                    raise ValueError(
+                                        f"Dataset {data['id']!r} table {table['id']!r} "
+                                        "has unrecoverable legacy table identity; "
+                                        "reimport with graph_snapshot."
+                                    )
+                                legacy_table_keys.add(table_key)
+                            resolved_tables.append(table)
+                        version_tables[(data["id"], version_id)] = resolved_tables
+                elif kind == "publisher":
+                    self._check_duplicate(kind, data, seen_ids)
+                    publishers.append(data)
+                elif kind == "scope":
+                    self._check_duplicate(kind, data, seen_ids)
+                    scopes.append((scope_ref or data["id"], data))
+                else:
+                    self._check_duplicate(kind, data, seen_ids)
+                    profiles.append(data)
+            self._graph = _GraphMaterializer(
+                datasets, version_tables, publishers, scopes, profiles
+            ).materialize()
+        return self._graph
+
+    def clear(self) -> None:
+        self._graph = None
+
+    @staticmethod
+    def _check_duplicate(kind: str, data: dict[str, Any], seen_ids: set[tuple[str, str]]) -> None:
+        key = (
+            kind,
+            to_snake_case(data["id"].lower()) if kind == "scope" else data["id"],
+        )
+        if key in seen_ids:
+            error = {"scope": DuplicateScopeId, "profile": DuplicateProfileId}.get(
+                kind, ValueError
+            )
+            raise error(f"Duplicate {kind} id {data['id']!r} in catalog snapshots.")
+        seen_ids.add(key)
+
+    @staticmethod
+    def _read_catalog() -> Iterator[tuple[str, str, str, str | None, str | None]]:
+        from django.db.models import TextField, Value
+        from django.db.models.functions import Cast
+
+        from schematools.contrib.django.models import Dataset, Profile, Publisher, Scope
+
+        # A single statement gives all node types the same database snapshot,
+        # including under PostgreSQL's default READ COMMITTED isolation.
+        queries = []
+        for kind, model in (
+            ("dataset", Dataset),
+            ("publisher", Publisher),
+            ("scope", Scope),
+            ("profile", Profile),
+        ):
+            expressions: dict[str, Any] = {
+                "kind": Value(kind),
+                "row_id": Cast("pk", TextField()),
+                "snapshot": (
+                    Cast("graph_snapshot", TextField())
+                    if kind == "dataset"
+                    else Value(None, output_field=TextField())
+                ),
+                "source_ref": (
+                    Cast("schema_ref", TextField())
+                    if kind == "scope"
+                    else Value(None, output_field=TextField())
+                ),
+            }
+            queries.append(
+                model.objects.order_by()
+                .annotate(**expressions)
+                .values_list("kind", "row_id", "schema_data", "snapshot", "source_ref")
+            )
+        return iter(queries[0].union(*queries[1:], all=True))
 
 
 class _JsonRepositoryReader:
@@ -328,7 +458,7 @@ class _GraphMaterializer:
         self._additional_relation_data: dict[tuple[int, str], dict[str, Any]] = {}
         self._additional_relations: dict[tuple[int, str], AdditionalRelation] = {}
 
-    def materialize(self) -> DatasetGraph:
+    def materialize(self) -> Graph:
         self._publishers = {
             schema["id"]: Publisher(
                 schema["id"],
@@ -361,7 +491,7 @@ class _GraphMaterializer:
         self._make_relations()
         profiles = self._make_profiles()
 
-        return DatasetGraph(
+        return Graph(
             self._datasets.values(),
             publishers=self._publishers.values(),
             scopes=self._scopes.values(),

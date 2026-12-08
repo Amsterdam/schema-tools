@@ -384,13 +384,7 @@ class Dataset:
 
     def get_all_tables(self) -> list[Table]:
         """Return distinct authored table nodes in version order."""
-        return list(
-            dict.fromkeys(
-                table
-                for version in self.versions
-                for table in version.tables
-            )
-        )
+        return list(dict.fromkeys(table for version in self.versions for table in version.tables))
 
     def get_table_by_id(self, table_id: str, version: str | None = None) -> Table:
         return self.get_version(version or self.default_version).get_table_by_id(table_id)
@@ -661,7 +655,7 @@ def _index_by_id(objects: Iterable[IdentifiedT], kind: str) -> Mapping[str, Iden
     return MappingProxyType(indexed)
 
 
-class DatasetGraph:
+class Graph:
     """An I/O-free container for materialized nodes and resolved edges.
 
     Validation is a separate workflow over authored definitions. Construction
@@ -684,7 +678,7 @@ class DatasetGraph:
 
     def __repr__(self) -> str:
         return (
-            f"DatasetGraph(datasets={tuple(self.datasets)!r}, "
+            f"Graph(datasets={tuple(self.datasets)!r}, "
             f"publishers={tuple(self.publishers)!r}, "
             f"scopes={tuple(self.scopes)!r}, profiles={tuple(self.profiles)!r})"
         )

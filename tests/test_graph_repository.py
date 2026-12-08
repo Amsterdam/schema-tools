@@ -5,7 +5,7 @@ import pytest
 import requests
 from more_ds.network.url import URL
 
-from schematools.domain.graph import JsonDatasetGraphRepository
+from schematools.domain.graph import JsonGraphRepository
 from schematools.domain.graph.objects import ContactPoint, PermissionLevel, RelationKind, SemVer
 from schematools.exceptions import (
     DatasetFieldNotFound,
@@ -152,7 +152,7 @@ def test_materialize_builds_complete_graph_with_shared_resolved_references(tmp_p
     ]
     _write_json(alpha_path, alpha_data)
 
-    graph = JsonDatasetGraphRepository(tmp_path).materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
 
     alpha = graph.get_dataset("alpha")
     beta = graph.get_dataset("beta")
@@ -223,7 +223,7 @@ def test_materialize_populates_consumer_metadata(
     data["versions"]["v1"]["version"] = "1.2.3"
     _write_json(path, data)
 
-    dataset = JsonDatasetGraphRepository(tmp_path).materialize().get_dataset("alpha")
+    dataset = JsonGraphRepository(tmp_path).materialize().get_dataset("alpha")
 
     assert dataset.owner == "City"
     assert dataset.creator == "Source holder"
@@ -263,7 +263,7 @@ def test_materialize_preserves_declared_enum_values_on_fields_and_subfields(tmp_
     )
     _write_json(path, data)
 
-    table = JsonDatasetGraphRepository(tmp_path).materialize().get_dataset("alpha").tables[0]
+    table = JsonGraphRepository(tmp_path).materialize().get_dataset("alpha").tables[0]
 
     expected = tuple(values) if values is not None else None
     for field in (
@@ -279,7 +279,7 @@ def test_materialize_preserves_declared_enum_values_on_fields_and_subfields(tmp_
 def test_materialize_keeps_missing_consumer_metadata_absent(tmp_path):
     _repository(tmp_path)
 
-    dataset = JsonDatasetGraphRepository(tmp_path).materialize().get_dataset("alpha")
+    dataset = JsonGraphRepository(tmp_path).materialize().get_dataset("alpha")
 
     assert dataset.owner is None
     assert dataset.creator is None
@@ -301,7 +301,7 @@ def test_materialize_reports_invalid_consumer_metadata(tmp_path, property_name):
     _write_json(path, data)
 
     with pytest.raises(ValueError):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 @pytest.mark.parametrize("parent_first", [True, False])
@@ -313,11 +313,13 @@ def test_materialize_resolves_subresource_backlink_on_child_regardless_of_order(
     data = json.loads(path.read_text())
     parent = _table("brugVast", {})
     parent["subresources"] = {"alpha:brug_vast_elementen": "brugVast"}
-    child = _table("brugVastElementen", {"brugVast": {"type": "string", "relation": "alpha:brug_vast"}})
+    child = _table(
+        "brugVastElementen", {"brugVast": {"type": "string", "relation": "alpha:brug_vast"}}
+    )
     data["versions"]["v1"]["tables"].extend([parent, child] if parent_first else [child, parent])
     _write_json(path, data)
 
-    graph = JsonDatasetGraphRepository(tmp_path).materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
 
     dataset = graph.get_dataset("alpha")
     parent_table = dataset.get_table_by_id("brugVast")
@@ -342,7 +344,7 @@ def test_materialize_rejects_missing_subresource_field_even_if_parent_has_it(tmp
         DatasetFieldNotFound,
         match="Subresource field 'brugVast'.*'brugVastElementen'.*alpha.brugVast",
     ):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 @pytest.mark.parametrize("selection", [["source_nested_items", "source", "future_table"], "*"])
@@ -368,7 +370,7 @@ def test_materialize_preserves_export_selections_and_effective_order(tmp_path, s
     ]
     _write_json(path, data)
 
-    graph = JsonDatasetGraphRepository(tmp_path).materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
     dataset = graph.get_dataset("alpha")
     domain_version = dataset.get_version("v1")
     exports = domain_version.exports
@@ -391,7 +393,7 @@ def test_materialize_preserves_export_selections_and_effective_order(tmp_path, s
 @pytest.mark.parametrize("datasets_root", [False, True])
 def test_materialize_caches_snapshot_until_clear(tmp_path, datasets_root):
     _repository(tmp_path)
-    repository = JsonDatasetGraphRepository(tmp_path / "datasets" if datasets_root else tmp_path)
+    repository = JsonGraphRepository(tmp_path / "datasets" if datasets_root else tmp_path)
 
     first = repository.materialize()
     _write_json(
@@ -420,7 +422,7 @@ def test_materialize_converts_profile_permissions_without_schema_wrappers(tmp_pa
     }
     _write_json(profile_path, profile)
 
-    graph = JsonDatasetGraphRepository(tmp_path).materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
     profile_table = graph.profiles["reader"].datasets["alpha"].tables["source"]
 
     assert profile_table.permissions.level is PermissionLevel.SUBOBJECTS_ONLY
@@ -454,7 +456,7 @@ def test_reused_authored_table_reference_has_one_domain_identity(tmp_path):
     }
     _write_json(dataset_file, beta)
 
-    graph = JsonDatasetGraphRepository(tmp_path).materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
     dataset = graph.get_dataset("beta")
 
     assert dataset.get_version("v1").tables[0] is dataset.get_version("v2").tables[0]
@@ -478,7 +480,7 @@ def test_materialize_resolves_loose_relations_to_temporal_tables(tmp_path):
     }
     _write_json(beta_path, beta)
 
-    graph = JsonDatasetGraphRepository(tmp_path).materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
     relation = (
         graph.get_dataset("alpha").get_table_by_id("source").get_field_by_id("target").relation
     )
@@ -500,7 +502,7 @@ def test_materialize_fails_for_unavailable_dataset_relation(tmp_path):
     _write_json(alpha_path, alpha)
 
     with pytest.raises(DatasetNotFound, match="missing"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 def test_materialize_fails_for_unavailable_table_reference(tmp_path):
@@ -513,7 +515,7 @@ def test_materialize_fails_for_unavailable_table_reference(tmp_path):
     _write_json(alpha_path, alpha)
 
     with pytest.raises(DatasetTableNotFound, match="missing"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 def test_materialize_fails_for_unavailable_publisher_reference(tmp_path):
@@ -524,7 +526,7 @@ def test_materialize_fails_for_unavailable_publisher_reference(tmp_path):
     _write_json(alpha_path, alpha)
 
     with pytest.raises(PublisherNotFound, match="missing"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 def test_materialize_fails_for_unavailable_scope_reference(tmp_path):
@@ -535,7 +537,7 @@ def test_materialize_fails_for_unavailable_scope_reference(tmp_path):
     _write_json(alpha_path, alpha)
 
     with pytest.raises(ScopeNotFound, match="missing"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 def test_materialize_fails_for_profile_dataset_and_table_references(tmp_path):
@@ -546,7 +548,7 @@ def test_materialize_fails_for_profile_dataset_and_table_references(tmp_path):
     _write_json(profile_path, profile)
 
     with pytest.raises(DatasetNotFound, match="missing"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
     _repository(tmp_path)
     profile = json.loads(profile_path.read_text())
@@ -554,7 +556,7 @@ def test_materialize_fails_for_profile_dataset_and_table_references(tmp_path):
     _write_json(profile_path, profile)
 
     with pytest.raises(DatasetTableNotFound, match="missing"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 @pytest.mark.parametrize("datasets_root", [False, True])
@@ -645,7 +647,7 @@ def test_materialize_loads_complete_graph_from_url(tmp_path, monkeypatch, datase
             json.loads((tmp_path / "profiles" / f"{profile}.json").read_text()),
         )
 
-    graph = JsonDatasetGraphRepository(base / "datasets" if datasets_root else base).materialize()
+    graph = JsonGraphRepository(base / "datasets" if datasets_root else base).materialize()
     requests_after_materialize = len(request_urls)
 
     assert set(graph.datasets) == {"alpha", "beta", "unused"}
@@ -666,7 +668,7 @@ def test_repository_reports_missing_or_invalid_directories(tmp_path, directory, 
 
     expected_error = ValueError if regular_file else FileNotFoundError
     with pytest.raises(expected_error, match=directory):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 @pytest.mark.parametrize(
@@ -686,7 +688,7 @@ def test_repository_rejects_duplicate_definition_ids(tmp_path, path, definition,
     _write_json(tmp_path / path, definition)
 
     with pytest.raises(error, match="already used|Duplicate dataset"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 def test_repository_ignores_index_files_and_non_dataset_documents(tmp_path):
@@ -700,7 +702,7 @@ def test_repository_ignores_index_files_and_non_dataset_documents(tmp_path):
     ):
         _write_json(tmp_path / path, {"type": "index"})
 
-    graph = JsonDatasetGraphRepository(tmp_path).materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
 
     assert set(graph.datasets) == {"alpha", "beta", "unused"}
     assert set(graph.publishers) == {"agency"}
@@ -729,7 +731,7 @@ def test_http_repository_reports_retrieval_failures(requests_mock, resource, sta
     requests_mock.get(location, status_code=status)
 
     with pytest.raises(error):
-        JsonDatasetGraphRepository(base).materialize()
+        JsonGraphRepository(base).materialize()
 
 
 @pytest.mark.parametrize(
@@ -742,7 +744,7 @@ def test_http_repository_rejects_inconsistent_dataset_indexes(requests_mock, ind
     requests_mock.get(f"{base}/datasets/alpha/dataset", json=_dataset("alpha", []))
 
     with pytest.raises(ValueError, match="does not match|Duplicate dataset"):
-        JsonDatasetGraphRepository(base).materialize()
+        JsonGraphRepository(base).materialize()
 
 
 def test_repository_reports_missing_referenced_table_files(tmp_path):
@@ -753,7 +755,7 @@ def test_repository_reports_missing_referenced_table_files(tmp_path):
     _write_json(path, data)
 
     with pytest.raises(DatasetTableNotFound, match="source/missing"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 @pytest.mark.parametrize(
@@ -772,7 +774,7 @@ def test_materialize_resolves_scope_aliases_to_canonical_nodes(tmp_path, auth):
     data["auth"] = auth
     _write_json(path, data)
 
-    graph = JsonDatasetGraphRepository(tmp_path).materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
 
     assert next(iter(graph.get_dataset("alpha").scopes)) is graph.scopes["PUBLIC"]
 
@@ -786,7 +788,7 @@ def test_materialize_rejects_invalid_scope_references(tmp_path, auth):
     _write_json(path, data)
 
     with pytest.raises(ScopeNotFound, match="Invalid scope reference"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 @pytest.mark.parametrize("publisher", ["Agency", {"id": "agency"}, {"$ref": "publishers/agency"}])
@@ -797,7 +799,7 @@ def test_materialize_resolves_legacy_publisher_forms(tmp_path, publisher):
     data["publisher"] = publisher
     _write_json(path, data)
 
-    graph = JsonDatasetGraphRepository(tmp_path).materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
 
     assert graph.get_dataset("alpha").publisher is graph.publishers["agency"]
 
@@ -810,7 +812,7 @@ def test_materialize_reports_unavailable_scope_owners(tmp_path):
     _write_json(path, scope)
 
     with pytest.raises(PublisherNotFound, match="missing.*scope 'PUBLIC'"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 def test_materialize_normalizes_field_metadata_and_version_dates(tmp_path):
@@ -829,7 +831,7 @@ def test_materialize_normalizes_field_metadata_and_version_dates(tmp_path):
     }
     _write_json(path, data)
 
-    dataset = JsonDatasetGraphRepository(tmp_path).materialize().get_dataset("alpha")
+    dataset = JsonGraphRepository(tmp_path).materialize().get_dataset("alpha")
     version = dataset.get_version("v1")
     table = version.get_table_by_id("source")
     distance = table.get_field_by_id("distance")
@@ -882,7 +884,7 @@ def test_materialize_resolves_composite_temporal_relations(
     alpha["versions"]["v1"]["tables"][0]["schema"]["properties"]["target"] = definition
     _write_json(alpha_path, alpha)
 
-    graph = JsonDatasetGraphRepository(tmp_path).materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
     source = graph.get_dataset("alpha").get_table_by_id("source")
     target = graph.get_dataset("beta").get_table_by_id("places")
     relation = source.get_field_by_id("target").relation
@@ -922,7 +924,7 @@ def test_materialize_wires_reverse_relations_and_related_main_geometry(tmp_path)
     data["versions"]["v1"]["tables"].append(destination)
     _write_json(path, data)
 
-    dataset = JsonDatasetGraphRepository(tmp_path).materialize().get_dataset("alpha")
+    dataset = JsonGraphRepository(tmp_path).materialize().get_dataset("alpha")
     source = dataset.get_table_by_id("source")
     destination = dataset.get_table_by_id("destination")
     field = source.get_field_by_id("target")
@@ -949,7 +951,7 @@ def test_materialize_reports_unavailable_additional_relation_targets(tmp_path, r
     _write_json(path, data)
 
     with pytest.raises(DatasetTableNotFound, match="Additional relation 'reverse'"):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()
 
 
 @pytest.mark.parametrize("missing_source", [False, True])
@@ -971,7 +973,7 @@ def test_materialize_wires_row_level_authorisation_and_reports_missing_fields(
         "authMap": {"true": ["OPENBAAR"], "false": ["PUBLIC"]},
     }
     _write_json(path, data)
-    repository = JsonDatasetGraphRepository(tmp_path)
+    repository = JsonGraphRepository(tmp_path)
     if missing_source:
         with pytest.raises(DatasetFieldNotFound, match="missing"):
             repository.materialize()
@@ -1007,4 +1009,4 @@ def test_materialize_reports_incomplete_profile_permissions(tmp_path, table, err
     _write_json(path, profile)
 
     with pytest.raises(error, match=message):
-        JsonDatasetGraphRepository(tmp_path).materialize()
+        JsonGraphRepository(tmp_path).materialize()

@@ -1,7 +1,13 @@
-from schematools.domain.graph.objects import DatasetGraph
+from schematools.domain.graph.objects import Graph
 from schematools.domain.graph.repositories import (
-    DatasetGraphRepository,
-    JsonDatasetGraphRepository,
+    DatabaseGraphRepository,
+    GraphRepository,
+    JsonGraphRepository,
 )
 
-__all__ = ("DatasetGraph", "DatasetGraphRepository", "JsonDatasetGraphRepository")
+__all__ = (
+    "DatabaseGraphRepository",
+    "Graph",
+    "GraphRepository",
+    "JsonGraphRepository",
+)
