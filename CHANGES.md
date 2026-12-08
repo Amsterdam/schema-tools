@@ -1,3 +1,7 @@
+# 2026-12-08 (9.14.9)
+
+* Fix bug in delete_date overwrite
+
 # 2026-11-18 (9.14.8)
 
 * Fixed relative path resolution for self.root to an absolute path
