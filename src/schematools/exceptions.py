@@ -39,7 +39,7 @@ class DatasetFieldNotFound(SchemaObjectNotFound):
     """The field could not be found."""
 
 
-class IncompleteDatasetGraph(ValueError):
+class IncompleteGraph(ValueError):
     """The materialized graph has missing or inconsistent edges."""
 
 

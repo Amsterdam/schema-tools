@@ -6,10 +6,10 @@ from schematools.domain.graph import objects as graph_objects
 from schematools.domain.graph.objects import (
     AdditionalRelation,
     Dataset,
-    DatasetGraph,
     DatasetVersion,
     Export,
     Field,
+    Graph,
     Permission,
     PermissionLevel,
     Profile,
@@ -48,7 +48,7 @@ def materialized_graph(datasets, **kwargs):
             version.is_default = version.id == dataset.default_version
             for table in version.tables:
                 wire_fields(table, table.fields)
-    return DatasetGraph(datasets, **kwargs)
+    return Graph(datasets, **kwargs)
 
 
 def test_dataset_graph_follows_materialized_edges():
@@ -107,7 +107,7 @@ def test_reprs_use_identifiers_instead_of_expanding_cyclic_graph():
     relation = TableRelation(table, RelationKind.ONE_TO_MANY, (field,))
     field.relation = relation
     table.subresources = (Subresource(table, field),)
-    graph = DatasetGraph([dataset], publishers=[publisher], scopes=scopes, profiles=[profile])
+    graph = Graph([dataset], publishers=[publisher], scopes=scopes, profiles=[profile])
 
     assert repr(dataset) == (
         "Dataset(id='roads', versions=('v1',), default_version_id=None, "
@@ -142,7 +142,7 @@ def test_reprs_use_identifiers_instead_of_expanding_cyclic_graph():
     )
     assert repr(table.subresources[0]) == "Subresource(table='routes', field='id')"
     assert repr(graph) == (
-        "DatasetGraph(datasets=('roads',), publishers=('agency',), "
+        "Graph(datasets=('roads',), publishers=('agency',), "
         "scopes=('public',), profiles=('reader',))"
     )
 
@@ -156,9 +156,7 @@ def test_reference_value_reprs_use_field_and_scope_ids():
     temporal = Temporal(start, {"valid": dimensions})
     reverse = AdditionalRelation("children", table, table, start, related_dataset=dataset)
     relation = TableRelation(table, RelationKind.ONE_TO_MANY, reverse=reverse)
-    auth = RowLevelAuthorisation(
-        (end,), start, {True: frozenset({Scope("z"), Scope("a")})}
-    )
+    auth = RowLevelAuthorisation((end,), start, {True: frozenset({Scope("z"), Scope("a")})})
 
     assert repr(dimensions) == "TemporalDimensionFields(start='start', end='end')"
     assert repr(temporal) == (
@@ -239,14 +237,14 @@ def test_identifier_membership_uses_canonical_fields_not_sql_id_conventions(doma
 @pytest.mark.parametrize("dataset_ids", [(), ("roads", "areas")])
 def test_dataset_graph_iteration_yields_datasets(dataset_ids):
     datasets = [Dataset(dataset_id) for dataset_id in dataset_ids]
-    graph = DatasetGraph(iter(datasets))
+    graph = Graph(iter(datasets))
 
     assert list(graph) == datasets
     assert list(graph) == datasets
 
 
 def test_dataset_graph_raises_for_missing_objects():
-    graph = DatasetGraph([])
+    graph = Graph([])
 
     with pytest.raises(DatasetNotFound):
         graph.get_dataset("missing")
@@ -254,7 +252,7 @@ def test_dataset_graph_raises_for_missing_objects():
 
 def test_dataset_graph_rejects_duplicate_dataset_identity():
     with pytest.raises(ValueError, match="Duplicate dataset id"):
-        DatasetGraph([Dataset("roads"), Dataset("roads")])
+        Graph([Dataset("roads"), Dataset("roads")])
 
 
 def test_dataset_graph_construction_does_not_validate_or_wire_references():
@@ -273,7 +271,7 @@ def test_dataset_graph_construction_does_not_validate_or_wire_references():
     version = DatasetVersion("v1", (root_table,), dataset=root)
     root.versions = (version,)
 
-    graph = DatasetGraph([root])
+    graph = Graph([root])
 
     assert graph.get_dataset("roads") is root
     assert source.relation is not None
@@ -297,9 +295,7 @@ def test_dataset_graph_preserves_many_to_many_relation_without_through_table():
     )
     root_table.fields = (source,)
     target_table = relation.target
-    dataset.versions = (
-        DatasetVersion("v1", (root_table, target_table), dataset=dataset),
-    )
+    dataset.versions = (DatasetVersion("v1", (root_table, target_table), dataset=dataset),)
 
     graph = materialized_graph([dataset])
 
@@ -341,7 +337,7 @@ def test_dataset_graph_indexes_shared_nodes_without_validating_references():
     profile_dataset.tables = {"items": profile_table}
     profile.datasets = {"catalog": profile_dataset}
 
-    graph = DatasetGraph(
+    graph = Graph(
         [dataset],
         publishers=[indexed_publisher],
         scopes=[indexed_scope],
@@ -585,7 +581,7 @@ def test_related_main_geometry_uses_its_materialized_reference(domain_dataset, m
     source.main_geometry_field = link
     source.fields = (link,)
     domain_dataset.versions[0].tables += (source,)
-    graph = DatasetGraph([domain_dataset], scopes=source.scopes)
+    graph = Graph([domain_dataset], scopes=source.scopes)
 
     def unexpected_traversal(field):
         pytest.fail("Geometry access must use the materialized reference.")
@@ -684,7 +680,7 @@ def test_profiles_permissions_exports_and_row_authorisation(domain_dataset):
     export = Export("areas", (table.id,), table.scopes, "csv", version, dataset=domain_dataset)
     version.exports = (export,)
     table.rla = RowLevelAuthorisation((field,), field, {True: table.scopes})
-    graph = DatasetGraph([domain_dataset], scopes=table.scopes, profiles=[profile])
+    graph = Graph([domain_dataset], scopes=table.scopes, profiles=[profile])
     assert graph.profiles["reader"] is profile
     assert profile.datasets[domain_dataset.id].target is domain_dataset
     assert profile_table.permissions is effective_permission
@@ -801,7 +797,7 @@ def test_dataset_graph_construction_does_not_traverse_nodes(domain_dataset, monk
 
     monkeypatch.setattr(DatasetVersion, "get_tables", unexpected_traversal)
 
-    graph = DatasetGraph([domain_dataset])
+    graph = Graph([domain_dataset])
 
     assert graph.get_dataset(domain_dataset.id) is domain_dataset
 
@@ -811,13 +807,13 @@ def test_domain_surface_does_not_expose_ambient_loading():
         assert not hasattr(cls, "loader")
         assert not hasattr(cls, "from_file")
         assert not hasattr(cls, "from_dict")
-    assert not hasattr(DatasetGraph, "get_related_table")
+    assert not hasattr(Graph, "get_related_table")
 
 
 @pytest.mark.parametrize(
     "cls",
     [
-        DatasetGraph,
+        Graph,
         Dataset,
         DatasetVersion,
         Table,
@@ -874,7 +870,7 @@ def test_loose_temporal_relation_uses_direct_identifier_references(domain_datase
     version = domain_dataset.versions[0]
     version.tables += (source,)
     assert version.tables == (target, source)
-    DatasetGraph([domain_dataset], scopes=target.scopes)
+    Graph([domain_dataset], scopes=target.scopes)
 
 
 def test_relation_does_not_infer_looseness_from_storage_shape(domain_dataset):
