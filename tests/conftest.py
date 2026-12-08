@@ -74,6 +74,8 @@ def db_schema(engine, sqlalchemy_keep_db):
             conn.commit()
     yield
     if not sqlalchemy_keep_db:
+        # sqlalchemy-utils no longer terminates pooled connections before dropping the database.
+        engine.dispose()
         sqlalchemy_utils.functions.drop_database(engine.url)
 
 

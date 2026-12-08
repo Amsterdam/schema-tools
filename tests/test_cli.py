@@ -17,6 +17,7 @@ from schematools import validation
 from schematools.cli import (
     ValidationIssue,
     batch_validate,
+    export,
     permissions_apply,
     schema,
     validate_datasets,
@@ -168,6 +169,37 @@ def test_get_databricks_info_requires_optional_dependency(monkeypatch) -> None:
         click.ClickException, match="requires the optional databricks dependencies"
     ):
         schematools.cli._get_databricks_info("main", "default", "cafes")
+
+
+@pytest.mark.parametrize("fail_export", [False, True])
+def test_export_disposes_engine_on_exit(
+    monkeypatch, meetbouten_export_schema, fail_export
+) -> None:
+    disposed_engines = []
+    engine = SimpleNamespace(dispose=lambda: disposed_engines.append(engine))
+    monkeypatch.setattr("schematools.cli.create_engine", lambda *_args, **_kwargs: engine)
+    monkeypatch.setattr(
+        "schematools.cli._get_dataset_schema", lambda *_args: meetbouten_export_schema
+    )
+
+    def export_tables(context):
+        assert context.engine is engine
+        assert disposed_engines == []
+        if fail_export:
+            raise click.ClickException("export failed")
+        return []
+
+    monkeypatch.setattr("schematools.cli.export_tables", export_tables)
+
+    result = CliRunner().invoke(
+        export,
+        ["--db-url", "postgresql://example/db", "--scopes", "openbaar", "meet_bouten"],
+    )
+
+    assert result.exit_code == (1 if fail_export else 0)
+    if fail_export:
+        assert "export failed" in result.stderr
+    assert disposed_engines == [engine]
 
 
 def test_permissions_apply_requires_auto_or_role_and_scope(monkeypatch) -> None:

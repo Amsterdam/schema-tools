@@ -175,15 +175,17 @@ def _dedupe_jsonschema_errors(errors):
 
 
 def _get_engine(db_url: str, pg_schemas: list[str] | None = None) -> sqlalchemy.engine.Engine:
-    """Initialize the SQLAlchemy engine, and report click errors."""
+    """Initialize a command-scoped SQLAlchemy engine, and report click errors."""
     kwargs = {"pool_pre_ping": True}
     if pg_schemas is not None:
         csearch_path = ",".join(pg_schemas + ["public"])
         kwargs["connect_args"] = {"options": f"-csearch_path={csearch_path}"}
     try:
-        return create_engine(db_url, **kwargs)
+        engine = create_engine(db_url, **kwargs)
     except SQLAlchemyError as e:
         raise click.BadParameter(str(e), param_hint="--db-url") from e
+    click.get_current_context().call_on_close(engine.dispose)
+    return engine
 
 
 def main() -> None:
