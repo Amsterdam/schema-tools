@@ -101,9 +101,8 @@ def test_hard_delete_schema_and_tables(here, capsys):
     assert "Added delete date to dataset verblijfsobjecten" in captured.out
 
     # set delete_date for dataset and tables to cutoff dates
-
-    cutoff = timezone.now() - timedelta(days=30)
-    lt_cutoff = timezone.now() - timedelta(days=14)
+    cutoff = timezone.now() - timedelta(days=7)
+    lt_cutoff = timezone.now() - timedelta(days=3)
 
     models.Dataset.objects.filter(name="verblijfsobjecten").update(delete_date=cutoff)
     models.Dataset.objects.filter(name="gebieden").update(delete_date=lt_cutoff)
