@@ -17,15 +17,15 @@ always enough for runtime use.
 ## Decision
 
 The decision is to encapsulate schema meaning and object-local behavior in the
-Graph domain objects, with `DatasetGraph` as the root aggregate.
+Graph domain objects, with `Graph` as the root aggregate.
 `Dataset` owns dataset-local concepts;
-`DatasetGraph` owns the complete resolved graph and the shared identities of its
+`Graph` owns the complete resolved graph and the shared identities of its
 objects. Objects express schema meaning and behavior through their own state and
 direct relationships, rather than relying on consumers to reimplement that
 logic or asking the graph to resolve relationships at runtime.
 
 Access policy and schema-change decisions belong to dedicated domain modules
-within the Graph context, outside `DatasetGraph`.
+within the Graph context, outside `Graph`.
 
 The Exports bounded context is separate from Graph; its boundary is described in
 [ADR-0002](0002-exports-bounded-context.md).
