@@ -54,9 +54,7 @@ dev = [
     "pytest-django==4.14.0",
     "pytest-sqlalchemy==0.3.0",
     "requests-mock==1.12.1",
-    # Breaking change was introduced in 0.42:
-    # https://github.com/kvesteri/sqlalchemy-utils/issues/791
-    "sqlalchemy-utils == 0.41.2",
+    "sqlalchemy-utils==0.43.0",
 ]
 
 [project.optional-dependencies]
