@@ -1,0 +1,147 @@
+import pytest
+
+from schematools.db.layout import Deployment, plan_layout
+from schematools.domain.graph.objects import (
+    Dataset,
+    DatasetVersion,
+    Field,
+    Graph,
+    SemVer,
+    Table,
+)
+
+
+def test_layout_preserves_authored_identity_and_resolves_versioned_storage():
+    dataset = Dataset("cityData")
+    table = Table("longTable", dataset=dataset, shortname_override="short", version=SemVer("2"))
+    code = Field("code", table=table, shortname_override="c", required=True)
+    revision = Field("revision", table=table, type="integer", required=True)
+    address = Field("address", table=table, type="object", shortname_override="addr")
+    street = Field("streetName", table=table, parent_field=address)
+    address.subfields = (street,)
+    table.fields = (code, revision, address)
+    table.identifier_fields = (code, revision)
+    dataset.versions = (
+        DatasetVersion("v1", (table,), dataset=dataset),
+        DatasetVersion("v2", (table,), dataset=dataset),
+    )
+    graph = Graph([dataset])
+
+    layout = plan_layout(graph)
+    physical = layout.table("cityData", "v1", "longTable")
+
+    assert physical is layout.table("cityData", "v2", "longTable")
+    assert (physical.schema, physical.name) == ("public", "city_data_short_v2")
+    assert [column.name for column in physical.columns] == [
+        "id",
+        "c",
+        "revision",
+        "addr_street_name",
+    ]
+    assert physical.column("addr_street_name").origin.field is street
+    assert physical.column("id").origin.field is None
+    assert physical.column("id").origin.table is table
+    assert physical.column("id").origin.purpose == "composite-key"
+    assert physical.primary_key.name == "id"
+    assert table.fields == (code, revision, address)
+
+    staging = plan_layout(graph, Deployment(database_schema="stage"))
+    staged = staging.table("cityData", "v1", "longTable")
+    assert (staged.schema, staged.name) == ("stage", "city_data_short_v2")
+    with pytest.raises(LookupError, match="missing"):
+        layout.table("cityData", "v1", "missing")
+
+
+def test_nested_tables_keep_authored_origins():
+    dataset = Dataset("bag")
+    table = Table("standplaatsen", dataset=dataset, shortname_override="stand")
+    code = Field("identificatie", table=table, shortname_override="ident", required=True)
+    revision = Field("volgnummer", table=table, type="integer", required=True)
+    table.identifier_fields = (code, revision)
+    nested = Field(
+        "gebruiksdoel", table=table, type="array", item_type="object", shortname_override="doel"
+    )
+    value = Field("omschrijving", table=table, parent_field=nested, shortname_override="oms")
+    nested.subfields = (value,)
+    table.fields = (code, revision, nested)
+    dataset.versions = (DatasetVersion("v1", (table,), dataset=dataset),)
+    graph = Graph([dataset])
+
+    layout = plan_layout(graph)
+    child = layout.table("bag", "v1", "standplaatsen_gebruiksdoel")
+    assert child.name == "bag_stand_doel_v1"
+    assert child.origin.field is nested
+    assert child.origin.table is table
+    assert child.origin.purpose == "nested"
+    assert child.column("oms").origin.field is value
+    assert child.column("parent_id").origin.purpose == "parent"
+    assert child.primary_key.name == "id"
+    assert {physical.id for physical in layout.tables} == {
+        "standplaatsen",
+        "standplaatsen_gebruiksdoel",
+    }
+    overridden = plan_layout(
+        graph,
+        Deployment(
+            table_names={
+                ("bag", "v1", "standplaatsen"): "staged_stand",
+                ("bag", "v1", "standplaatsen_gebruiksdoel"): "staged_doel",
+            },
+            schema_names={("bag", "v1", "standplaatsen"): "staging"},
+        ),
+    )
+    assert overridden.table("bag", "v1", "standplaatsen").name == "staged_stand"
+    inherited = overridden.table("bag", "v1", "standplaatsen_gebruiksdoel")
+    assert (inherited.schema, inherited.name) == ("staging", "staged_doel")
+
+
+def test_layout_resolves_geometry_columns_for_catalog_metadata():
+    dataset = Dataset("measurements", crs="EPSG:7415")
+    table = Table("points", dataset=dataset)
+    key = Field("id", table=table, required=True)
+    geometry = Field(
+        "position",
+        table=table,
+        type="https://geojson.org/schema/Point.json",
+        shortname_override="geo",
+    )
+    table.fields = (key, geometry)
+    table.identifier_fields = (key,)
+    table.main_geometry_field = geometry
+    table.display_field = key
+    dataset.versions = (DatasetVersion("v1", (table,), dataset=dataset),)
+
+    physical = plan_layout(Graph([dataset])).table(dataset.id, "v1", table.id)
+    assert physical.field_column(table.main_geometry_field).name == "geo"
+    assert physical.column("geo").type == "https://geojson.org/schema/Point.json"
+    assert physical.field_column(table.display_field) is physical.primary_key
+
+
+def test_version_bindings_preserve_origins_for_shared_storage():
+    dataset = Dataset("city")
+    tables = []
+    for _version in ("v1", "v2"):
+        table = Table("points", dataset=dataset)
+        key = Field("id", table=table)
+        table.identifier_fields = (key,)
+        table.fields = (key,)
+        tables.append(table)
+    child = Field("notes", table=tables[1], type="array", item_type="object")
+    child.subfields = (Field("text", table=tables[1], parent_field=child),)
+    tables[1].fields += (child,)
+    dataset.versions = tuple(
+        DatasetVersion(version, (table,), dataset=dataset)
+        for version, table in zip(("v1", "v2"), tables, strict=True)
+    )
+    layout = plan_layout(Graph([dataset]))
+    physical = layout.table("city", "v1", "points")
+    assert physical is layout.table("city", "v2", "points")
+    assert layout.origin("city", "v2", "points").table is tables[1]
+    assert physical.field_column(tables[1].fields[0]).name == "id"
+    assert set(layout.version("city", "v1")) == {"points"}
+    assert set(layout.version("city", "v2")) == {"points", "points_notes"}
+    assert layout.origin("city", "v2", "points_notes").field is child
+
+    tables[1].fields[0].type = "integer"
+    with pytest.raises(ValueError, match="Conflicting layouts"):
+        plan_layout(Graph([dataset]))
