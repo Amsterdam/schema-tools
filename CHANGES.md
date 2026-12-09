@@ -1,4 +1,8 @@
-# 2026-12-08 (9.14.9)
+# 2026-12-09 (9.14.10)
+
+* Fix bug with reverse relations for Django models
+
+* # 2026-12-08 (9.14.9)
 
 * Fix bug in delete_date overwrite
 
