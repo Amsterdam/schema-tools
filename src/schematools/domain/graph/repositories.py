@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -57,10 +59,34 @@ class GraphRepository(Protocol):
     def clear(self) -> None: ...
 
 
+@dataclass
+class JsonRepositoryDocuments:
+    """Source projections retained by the adapter, never attached to graph nodes."""
+
+    datasets: dict[str, dict[str, Any]]
+    version_tables: dict[tuple[str, str], list[dict[str, Any]]]
+    publishers: list[dict[str, Any]]
+    scopes: list[tuple[str, dict[str, Any]]]
+    profiles: list[dict[str, Any]]
+    dataset_paths: dict[str, str]
+    dataset_locations: dict[str, Path | URL]
+
+    def dataset_snapshot(self, dataset_id: str) -> dict[str, Any]:
+        dataset = self.datasets[dataset_id]
+        tables = {}
+        for version_id, version in dataset["versions"].items():
+            for declaration, table in zip(
+                version["tables"], self.version_tables[(dataset_id, version_id)], strict=True
+            ):
+                if "$ref" in declaration:
+                    tables[declaration["$ref"]] = table
+        return deepcopy({"formatVersion": 1, "dataset": dataset, "tables": tables})
+
+
 class JsonGraphRepository:
     """Materialize and cache the complete graph from a JSON repository."""
 
-    def __init__(self, repository_root: Path | str | URL):
+    def __init__(self, repository_root: Path | str | URL, *, dataset_files: Iterable[Path] = ()):
         root = str(repository_root)
         if urlparse(root).scheme in {"http", "https"}:
             location = URL(root)
@@ -89,6 +115,8 @@ class JsonGraphRepository:
                 raise FileNotFoundError(self._dataset_location)
 
         self._graph: Graph | None = None
+        self._documents: JsonRepositoryDocuments | None = None
+        self._dataset_files = tuple(dataset_files)
 
     def materialize(self) -> Graph:
         if self._graph is None:
@@ -96,19 +124,28 @@ class JsonGraphRepository:
                 self._repository_location,
                 self._dataset_location,
                 self._profiles_location,
+                self._dataset_files,
             )
-            datasets, version_tables, publishers, scopes, profiles = reader.load()
+            documents = reader.load()
             self._graph = _GraphMaterializer(
-                datasets,
-                version_tables,
-                publishers,
-                scopes,
-                profiles,
+                documents.datasets,
+                documents.version_tables,
+                documents.publishers,
+                documents.scopes,
+                documents.profiles,
             ).materialize()
+            self._documents = documents
         return self._graph
+
+    def documents(self) -> JsonRepositoryDocuments:
+        """Return the input projections of the successfully materialized snapshot."""
+        self.materialize()
+        assert self._documents is not None  # noqa: S101
+        return self._documents
 
     def clear(self) -> None:
         self._graph = None
+        self._documents = None
 
 
 class DatabaseGraphRepository:
@@ -247,21 +284,17 @@ class _JsonRepositoryReader:
         repository_location: Path | URL,
         dataset_location: Path | URL,
         profiles_location: Path | URL,
+        dataset_files: tuple[Path, ...] = (),
     ):
         self._repository_location = repository_location
         self._dataset_location = dataset_location
         self._profiles_location = profiles_location
         self._is_url = isinstance(repository_location, URL)
+        self._dataset_paths: dict[str, str] = {}
+        self._dataset_locations: dict[str, Path | URL] = {}
+        self._dataset_files = dataset_files
 
-    def load(
-        self,
-    ) -> tuple[
-        dict[str, dict[str, Any]],
-        dict[tuple[str, str], list[dict[str, Any]]],
-        list[dict[str, Any]],
-        list[tuple[str, dict[str, Any]]],
-        list[dict[str, Any]],
-    ]:
+    def load(self) -> JsonRepositoryDocuments:
         if not self._is_url:
             for location in (
                 self._repository_location / "publishers",
@@ -275,12 +308,14 @@ class _JsonRepositoryReader:
                         raise ValueError(f"Expected a repository directory, got {location!s}.")
                     raise FileNotFoundError(location)
         datasets, version_tables = self._read_datasets()
-        return (
+        return JsonRepositoryDocuments(
             datasets,
             version_tables,
             self._read_publishers(),
             self._read_scopes(),
             self._read_profiles(),
+            self._dataset_paths,
+            self._dataset_locations,
         )
 
     def _read_json(self, location: Path | URL) -> Any:
@@ -315,6 +350,16 @@ class _JsonRepositoryReader:
                         raise ValueError(f"Duplicate dataset id {dataset_id!r}.")
                     paths[dataset_id] = str(path.parent.relative_to(self._dataset_location))
 
+        overrides = {}
+        for file in self._dataset_files:
+            data = self._read_json(file)
+            dataset_id = data["id"]
+            overrides[dataset_id] = (file, data)
+            if not isinstance(self._dataset_location, Path):
+                raise TypeError("Dataset file overrides require a filesystem repository.")
+            path = file.parent.relative_to(self._dataset_location)
+            paths[dataset_id] = str(path) if str(path) != "." else dataset_id
+
         datasets: dict[str, dict[str, Any]] = {}
         version_tables: dict[tuple[str, str], list[dict[str, Any]]] = {}
         table_cache: dict[tuple[str, str], dict[str, Any]] = {}
@@ -325,7 +370,11 @@ class _JsonRepositoryReader:
                 if isinstance(dataset_location, URL)
                 else dataset_location / "dataset.json"
             )
-            dataset = self._read_json(dataset_file)
+            if indexed_id in overrides:
+                dataset_file, dataset = overrides[indexed_id]
+                dataset_location = dataset_file.parent
+            else:
+                dataset = self._read_json(dataset_file)
             dataset_id = dataset["id"]
             if dataset_id in datasets:
                 raise ValueError(f"Duplicate dataset id {dataset_id!r}.")
@@ -334,6 +383,8 @@ class _JsonRepositoryReader:
                     f"Dataset index id {indexed_id!r} does not match schema id {dataset_id!r}."
                 )
             datasets[dataset_id] = dataset
+            self._dataset_paths[dataset_id] = str(relative_path)
+            self._dataset_locations[dataset_id] = dataset_file
 
             for version_id, version in dataset.get("versions", {}).items():
                 tables = []

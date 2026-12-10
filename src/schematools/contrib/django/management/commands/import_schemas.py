@@ -14,6 +14,7 @@ from schematools.contrib.django.management.commands.migration_helpers import (
     drop_table,
     migrate,
 )
+from schematools.contrib.django.metadata import import_metadata
 from schematools.contrib.django.models import Dataset
 from schematools.exceptions import DatasetTableNotFound
 from schematools.loaders import FileSystemSchemaLoader, get_schema_loader
@@ -54,6 +55,9 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         self.verbosity = options["verbosity"]
+        if not any(options[flag] for flag in ("migrate_tables", "create_tables", "create_views")):
+            import_metadata(self, options)
+            return
         self.schema_dependencies = deque()
         all_datasets = Dataset.objects.all()
         current_datasets = {Dataset.name_from_schema(ds.schema): ds for ds in all_datasets}

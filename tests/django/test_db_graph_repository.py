@@ -4,6 +4,8 @@ from datetime import date
 
 import pytest
 from django.core.management import call_command
+from django.db.models import Value
+from django.db.models.functions import Concat
 
 from schematools.contrib.django.models import Dataset, Profile, Publisher, Scope
 from schematools.domain.graph import (
@@ -379,6 +381,14 @@ def test_snapshot_roundtrip_retains_json_semantics_and_canonical_references(
     }
     _write_json(profile_path, profile)
     _persist_repository(tmp_path)
+    Dataset.objects.update(path=Concat("path", Value("/previous")))
+    call_command(
+        "import_schemas",
+        "--schema-url",
+        str(tmp_path),
+        "--no-migrate-tables",
+        "--no-create-tables",
+    )
 
     json_graph = JsonGraphRepository(tmp_path).materialize()
     graph = DatabaseGraphRepository().materialize()

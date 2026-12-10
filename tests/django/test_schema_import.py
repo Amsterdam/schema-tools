@@ -1,11 +1,384 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from django.core.management import call_command
-from django.db import connection
+from django.db import IntegrityError, connection
+from django.utils import timezone
 
 from schematools.contrib.django import models
 from schematools.contrib.django.management.commands.import_schemas import Command
+from schematools.domain.graph import DatabaseGraphRepository
+from schematools.exceptions import DatasetTableNotFound
+from tests.test_graph_repository import _repository, _write_json
+
+
+@pytest.fixture
+def metadata_repository(tmp_path):
+    _repository(tmp_path)
+    for path in (tmp_path / "datasets").glob("*/dataset.json"):
+        data = json.loads(path.read_text())
+        data["publisher"] = {"$ref": "/publishers/agency"}
+        _write_json(path, data)
+    for path in (tmp_path / "publishers").glob("*.json"):
+        data = json.loads(path.read_text())
+        models.Publisher.objects.create(
+            id=data["id"], name=data["name"], schema_data=path.read_text()
+        )
+    for path in (tmp_path / "scopes").glob("*/*.json"):
+        data = json.loads(path.read_text())
+        models.Scope.objects.create(
+            id=data["id"],
+            name=data["name"],
+            schema_ref=path.relative_to(tmp_path).with_suffix("").as_posix(),
+            schema_data=path.read_text(),
+        )
+    return tmp_path
+
+
+@pytest.mark.django_db
+def test_metadata_import_persists_graph_and_catalog(metadata_repository):
+    call_command(
+        "import_schemas",
+        "--schema-url",
+        str(metadata_repository),
+        "--no-migrate-tables",
+        "--no-create-tables",
+    )
+
+    alpha = models.Dataset.objects.get(name="alpha")
+    assert alpha.graph_snapshot is not None
+    assert alpha.path == "alpha"
+    assert alpha.default_version == "v1"
+    assert alpha.enable_api and alpha.enable_db
+    table = alpha.tables.get(name="source")
+    assert table.db_table == "alpha_source_v1"
+    assert table.fields.get(name="target").auth == "OPENBAAR"
+    nested = alpha.tables.get(name="source_nested_items")
+    assert nested.db_table == "alpha_source_nested_items_v1"
+    assert nested.fields.get(name="parent").auth == "OPENBAAR"
+    graph = DatabaseGraphRepository().materialize()
+    dataset = graph.get_dataset("alpha")
+    assert dataset.publisher is graph.publishers["agency"]
+    assert dataset.scopes == frozenset({graph.scopes["PUBLIC"]})
+    source = dataset.get_table_by_id("source")
+    assert source.get_field_by_id("target").related_table is graph.get_dataset("beta").tables[0]
+    assert set(graph.datasets) == {"alpha", "beta", "unused"}
+    assert not set(connection.introspection.table_names()) & {
+        "alpha_source_v1",
+        "alpha_source_nested_items_v1",
+        "beta_places_v1",
+        "unused_unreferenced_v1",
+    }
+
+
+@pytest.mark.django_db
+def test_metadata_import_selection_changes_and_sidecars(metadata_repository, capsys):
+    root = metadata_repository
+    alpha_path = root / "datasets" / "alpha" / "dataset.json"
+    beta_path = root / "datasets" / "beta" / "dataset.json"
+    beta = json.loads(beta_path.read_text())
+    beta["versions"]["v1"]["tables"][0]["schema"]["properties"]["back"] = {
+        "type": "string",
+        "relation": "alpha:source",
+    }
+    _write_json(beta_path, beta)
+    sql_path = alpha_path.with_suffix(".sql")
+    sql_path.write_text("SELECT 'sidecar, never execute';")
+
+    call_command(
+        "import_schemas", alpha_path, beta_path, migrate_tables=False, create_tables=False
+    )
+    assert list(models.Dataset.objects.values_list("name", flat=True)) == ["alpha", "beta"]
+    alpha = models.Dataset.objects.get(name="alpha")
+    assert alpha.path == "alpha"
+    assert alpha.view_data == "SELECT 'sidecar, never execute';"
+    models.Dataset.objects.filter(pk=alpha.pk).update(enable_db=False, enable_api=False)
+    alpha.tables.filter(name="source").update(enable_geosearch=False)
+    sql_path.write_text("SELECT 'SQL-only changes do not trigger import';")
+    capsys.readouterr()
+
+    call_command("import_schemas", alpha_path, migrate_tables=False)
+    alpha.refresh_from_db()
+    assert "No new datasets imported" in capsys.readouterr().out
+    assert not alpha.enable_db and not alpha.enable_api
+    assert not alpha.tables.get(name="source").enable_geosearch
+    assert alpha.view_data == "SELECT 'sidecar, never execute';"
+
+    changed = json.loads(alpha_path.read_text())
+    changed["title"] = "New catalog definition without physical deployment"
+    changed["versions"]["v1"]["tables"][0]["schema"]["properties"]["extra"] = {"type": "integer"}
+    _write_json(alpha_path, changed)
+    call_command("import_schemas", alpha_path.parent, migrate_tables=False)
+    alpha.refresh_from_db()
+    assert alpha.schema.title == "New catalog definition without physical deployment"
+    assert alpha.enable_api and not alpha.enable_db
+    assert alpha.tables.get(name="source").fields.filter(name="extra").exists()
+    assert alpha.view_data == "SELECT 'SQL-only changes do not trigger import';"
+    assert models.Dataset.objects.count() == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("subtree", "relative"),
+    [("nested", False), ("nested/alpha", True)],
+)
+def test_metadata_schema_url_subtree_preserves_selection_and_repository_paths(
+    metadata_repository, monkeypatch, subtree, relative
+):
+    root = metadata_repository
+    nested = root / "datasets" / "nested"
+    nested.mkdir()
+    (root / "datasets" / "alpha").rename(nested / "alpha")
+    (nested / "alpha" / "dataset.sql").write_text("SELECT 'sidecar only'")
+    beta_path = root / "datasets" / "beta" / "dataset.json"
+    beta = json.loads(beta_path.read_text())
+    beta["versions"]["v1"]["tables"][0]["schema"]["properties"]["back"] = {
+        "type": "string",
+        "relation": "alpha:source",
+    }
+    _write_json(beta_path, beta)
+    monkeypatch.chdir(root)
+    selection = root / "datasets" / subtree
+
+    call_command(
+        "import_schemas",
+        "--schema-url",
+        str(selection.relative_to(root) if relative else selection),
+        "--no-migrate-tables",
+        "--no-create-tables",
+    )
+
+    alpha = models.Dataset.objects.get()
+    assert alpha.name == "alpha"
+    assert alpha.path == "nested/alpha"
+    assert alpha.view_data == "SELECT 'sidecar only'"
+    assert alpha.tables.get(name="source").db_table == "alpha_source_v1"
+    assert (
+        alpha.schema.get_table_by_id("source", include_nested=False, include_through=False)
+        .get_field_by_id("target")
+        .relation
+        == "beta:places"
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("failure", ["source", "layout", "sidecar"])
+def test_metadata_preparation_fails_before_catalog_mutation(metadata_repository, failure):
+    root = metadata_repository
+    call_command("import_schemas", schema_url=str(root), migrate_tables=False)
+    deleted = timezone.now()
+    models.Dataset.objects.filter(name="alpha").update(delete_date=deleted)
+    before = list(models.Dataset.objects.values())
+    alpha_path = root / "datasets" / "alpha" / "dataset.json"
+    alpha = json.loads(alpha_path.read_text())
+    alpha["title"] = "Would be written before beta in a partial plan"
+    _write_json(alpha_path, alpha)
+    if failure == "source":
+        path = root / "datasets" / "unused" / "dataset.json"
+        data = json.loads(path.read_text())
+        data["versions"]["v1"]["tables"] = [{"$ref": "missing"}]
+        _write_json(path, data)
+        error = DatasetTableNotFound
+    elif failure == "layout":
+        path = root / "datasets" / "beta" / "dataset.json"
+        data = json.loads(path.read_text())
+        data["versions"]["v2"] = json.loads(json.dumps(data["versions"]["v1"]))
+        data["versions"]["v2"]["tables"][0]["schema"]["properties"]["extra"] = {"type": "string"}
+        _write_json(path, data)
+        error = ValueError
+    else:
+        path = root / "datasets" / "beta" / "dataset.json"
+        data = json.loads(path.read_text())
+        data["title"] = "Read the changed dataset's sidecar before any writes"
+        _write_json(path, data)
+        (root / "datasets" / "beta" / "dataset.sql").mkdir()
+        error = IsADirectoryError
+
+    writes = []
+
+    def observe_writes(execute, sql, params, many, context):
+        if sql.split()[0] in {"INSERT", "UPDATE", "DELETE"}:
+            writes.append(sql)
+        return execute(sql, params, many, context)
+
+    with connection.execute_wrapper(observe_writes), pytest.raises(error):
+        call_command(
+            "import_schemas",
+            alpha_path,
+            root / "datasets" / "beta" / "dataset.json",
+            migrate_tables=False,
+        )
+    assert writes == []
+    assert list(models.Dataset.objects.values()) == before
+
+
+@pytest.mark.django_db
+def test_metadata_reconciles_catalog_even_when_selected_import_is_unchanged(metadata_repository):
+    root = metadata_repository
+    call_command("import_schemas", schema_url=str(root), migrate_tables=False)
+    deleted = timezone.now()
+    models.Dataset.objects.filter(name="alpha").update(delete_date=deleted)
+    models.DatasetTable.objects.filter(dataset__name="alpha").update(delete_date=deleted)
+
+    call_command("import_schemas", root / "datasets" / "alpha", migrate_tables=False)
+
+    assert models.Dataset.objects.get(name="alpha").delete_date is None
+    assert models.Dataset.objects.get(name="beta").delete_date is not None
+    assert models.Dataset.objects.get(name="unused").delete_date is not None
+    assert (
+        models.DatasetTable.objects.filter(dataset__name="alpha", delete_date=deleted).count() == 2
+    )
+    assert models.DatasetTable.objects.get(dataset__name="beta").delete_date is not None
+
+
+@pytest.mark.django_db
+def test_metadata_execution_error_rolls_back_reconciliation_and_metadata(metadata_repository):
+    root = metadata_repository
+    call_command("import_schemas", schema_url=str(root), migrate_tables=False)
+    models.Dataset.objects.filter(name="alpha").update(
+        path="previous-alpha", delete_date=timezone.now()
+    )
+    models.Dataset.objects.filter(name="unused").update(path="alpha")
+    before = list(models.Dataset.objects.values())
+    with pytest.raises(IntegrityError):
+        call_command(
+            "import_schemas",
+            root / "datasets" / "alpha",
+            root / "datasets" / "beta",
+            migrate_tables=False,
+        )
+    assert list(models.Dataset.objects.values()) == before
+    assert not models.DatasetTable.objects.filter(delete_date__isnull=False).exists()
+
+
+@pytest.mark.django_db
+def test_metadata_import_persists_catalog_projection(metadata_repository):
+    root = metadata_repository
+    path = root / "datasets" / "alpha" / "dataset.json"
+    alpha = json.loads(path.read_text())
+    source = alpha["versions"]["v1"]["tables"][0]
+    source["schema"]["properties"]["id"]["shortname"] = "source_key"
+    source["schema"]["properties"]["nested_items"]["auth"] = "PUBLIC"
+    source["schema"]["properties"]["nested_items"]["items"]["properties"]["geometry"] = {
+        "$ref": "https://geojson.org/schema/Point.json",
+        "shortname": "geom",
+    }
+    source["schema"]["properties"]["label"] = {
+        "type": "string",
+        "shortname": "lbl",
+        "auth": "PUBLIC",
+    }
+    source["schema"]["display"] = "label"
+    source["auth"] = "PUBLIC"
+    alpha["versions"]["v2"] = json.loads(json.dumps(alpha["versions"]["v1"]))
+    alpha["versions"]["v2"]["enableAPI"] = False
+    alpha["defaultVersion"] = "v2"
+    _write_json(path, alpha)
+
+    call_command("import_schemas", schema_url=str(root), migrate_tables=False)
+
+    dataset = models.Dataset.objects.get(name="alpha")
+    assert dataset.path == "alpha"
+    assert dataset.auth == "PUBLIC"
+    assert dataset.default_version == "v2"
+    assert dataset.enable_api and dataset.enable_db
+
+    table = dataset.tables.get(name="source")
+    assert table.db_table == "alpha_source_v1"
+    assert (table.version, table.auth) == ("1.0.0", "PUBLIC")
+    assert table.display_field == "lbl"
+    assert table.id_field == "id"
+    assert (table.geometry_field, table.geometry_field_type) == (None, None)
+    assert not table.is_temporal
+    assert table.enable_geosearch
+    assert list(table.dataset_versions.order_by("version").values_list("version", flat=True)) == [
+        "v1",
+        "v2",
+    ]
+    assert dict(table.fields.values_list("name", "auth")) == {
+        "id": "OPENBAAR",
+        "target": "OPENBAAR",
+        "nested_items": "PUBLIC",
+        "label": "PUBLIC",
+    }
+
+    nested = dataset.tables.get(name="source_nested_items")
+    assert nested.db_table == "alpha_source_nested_items_v1"
+    assert (nested.version, nested.auth) == ("1.0.0", "PUBLIC")
+    assert nested.display_field is None
+    assert (nested.geometry_field, nested.geometry_field_type) == ("geom", "Point")
+    assert nested.id_field == "id"
+    assert not nested.is_temporal
+    assert nested.enable_geosearch
+    assert nested.fields.get(name="geometry").auth == "OPENBAAR"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("main_geometry", [None, "centroid"])
+def test_metadata_geometry_selection(metadata_repository, main_geometry):
+    root = metadata_repository
+    path = root / "datasets" / "alpha" / "dataset.json"
+    alpha = json.loads(path.read_text())
+    source = alpha["versions"]["v1"]["tables"][0]
+    geometries = {
+        "centroid": {"$ref": "https://geojson.org/schema/Point.json", "shortname": "center"},
+        "geometry": {"$ref": "https://geojson.org/schema/Polygon.json", "shortname": "outline"},
+    }
+    source["schema"]["properties"].update(geometries)
+    source["schema"]["properties"]["nested_items"]["items"]["properties"].update(geometries)
+    if main_geometry is not None:
+        source["schema"]["mainGeometry"] = main_geometry
+    _write_json(path, alpha)
+
+    call_command("import_schemas", schema_url=str(root), migrate_tables=False)
+
+    dataset = models.Dataset.objects.get(name="alpha")
+    expected = ("center", "Point") if main_geometry else ("outline", "Polygon")
+    table = dataset.tables.get(name="source")
+    assert (table.geometry_field, table.geometry_field_type) == expected
+    nested = dataset.tables.get(name="source_nested_items")
+    assert (nested.geometry_field, nested.geometry_field_type) == ("outline", "Polygon")
+
+
+@pytest.mark.django_db
+def test_metadata_http_import_preserves_paths_and_separate_sql(metadata_repository, requests_mock):
+    root = metadata_repository
+    url = "https://schemas.example.test"
+    requests_mock.get(
+        f"{url}/datasets/index", json={"alpha": "nested/alpha", "beta": "beta", "unused": "unused"}
+    )
+    requests_mock.get(f"{url}/publishers/index", json=["agency"])
+    requests_mock.get(
+        f"{url}/publishers/agency",
+        json=json.loads((root / "publishers" / "agency.json").read_text()),
+    )
+    requests_mock.get(f"{url}/scopes/index", json={"agency": ["public-access", "openbaar"]})
+    for path in (root / "scopes").glob("*/*.json"):
+        requests_mock.get(f"{url}/scopes/agency/{path.stem}", json=json.loads(path.read_text()))
+    requests_mock.get(f"{url}/profiles/index", json={"team": ["reader", "unused"]})
+    for path in (root / "profiles").glob("*.json"):
+        requests_mock.get(f"{url}/profiles/team/{path.stem}", json=json.loads(path.read_text()))
+    for dataset_id, relative_path in (
+        ("alpha", "nested/alpha"),
+        ("beta", "beta"),
+        ("unused", "unused"),
+    ):
+        requests_mock.get(
+            f"{url}/datasets/{relative_path}/dataset",
+            json=json.loads((root / "datasets" / dataset_id / "dataset.json").read_text()),
+        )
+        requests_mock.get(f"{url}/datasets/{relative_path}/dataset.sql", status_code=404)
+    requests_mock.get(f"{url}/datasets/nested/alpha/dataset.sql", text="SELECT 'not executed'")
+
+    call_command("import_schemas", schema_url=f"{url}/datasets/", migrate_tables=False)
+
+    alpha = models.Dataset.objects.get(name="alpha")
+    assert alpha.path == "nested/alpha"
+    assert alpha.view_data == "SELECT 'not executed'"
+    assert not hasattr(DatabaseGraphRepository().materialize().get_dataset("alpha"), "view_data")
+    assert models.Profile.objects.count() == 0
 
 
 @pytest.mark.django_db
@@ -239,28 +612,30 @@ def test_import_schema_with_table_migrations(here, capsys):
 
 
 @pytest.mark.django_db()
-def test_import_schema_with_no_table_migrations(here, capsys):
-    """Prove that importing a dataset schema with migrate tables runs migrations"""
-    verblijfsobjecten = here / "files/datasets/verblijfsobjecten.json"
-    gebieden = here / "files/datasets/gebieden.json"
-    hr_json_path = here / "files/datasets/hr.json"
+def test_import_schema_with_no_table_migrations(metadata_repository, capsys):
+    """The metadata-only rollout uses a complete, validated repository fixture."""
+    root = metadata_repository
     call_command(
         "import_schemas",
-        hr_json_path,
-        gebieden,
-        verblijfsobjecten,
-        "--no-migrate-tables",
+        schema_url=str(root),
+        migrate_tables=False,
     )
-    updated_hr_json_path = here / "files/datasets/hr_updated.json"
+    path = root / "datasets" / "alpha" / "dataset.json"
+    updated = json.loads(path.read_text())
+    updated["versions"]["v1"]["tables"][0]["schema"]["properties"]["extra"] = {"type": "string"}
+    _write_json(path, updated)
     call_command(
         "import_schemas",
-        updated_hr_json_path,
-        gebieden,
-        verblijfsobjecten,
+        path,
         "--no-migrate-tables",
     )
-    captured = capsys.readouterr()
-    assert """* Processing table maatschappelijkeactiviteiten""" not in captured.out
+    assert "* Processing table" not in capsys.readouterr().out
+    assert (
+        models.Dataset.objects.get(name="alpha")
+        .tables.get(name="source")
+        .fields.filter(name="extra")
+        .exists()
+    )
 
 
 @pytest.mark.django_db()
