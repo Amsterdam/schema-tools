@@ -1,5 +1,8 @@
 # amsterdam-schema-tools
 
+The development PostgreSQL container (`docker compose up -d database`) is
+available on host port `5475`; container-to-container connections use `5432`.
+
 Set of libraries and tools to work with Amsterdam schema.
 
 Install the package with: `pip install amsterdam-schema-tools` or `uv add amsterdam-schema-tools`.
