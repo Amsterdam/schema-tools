@@ -65,7 +65,7 @@ django = [
     "factory_boy==3.3.3",
 ]
 databricks = [
-    "databricks-sdk==0.172.0"
+    "databricks-sdk==0.173.0"
 ]
 
 [project.scripts]
