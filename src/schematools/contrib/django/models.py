@@ -394,6 +394,8 @@ class Dataset(models.Model):
 
 
 class DatasetVersion(models.Model):
+    objects = models.Manager()
+
     class Status(models.TextChoices):
         UNDER_DEVELOPMENT = "D", "under_development"
         STABLE = "S", "stable"
@@ -434,6 +436,8 @@ class DatasetTable(models.Model):
 
     This table can be read by the 'geosearch' project to locate all our tables and data sources.
     """
+
+    objects = models.Manager()
 
     dataset = models.ForeignKey(Dataset, on_delete=models.CASCADE, related_name="tables")
     dataset_versions = models.ManyToManyField(DatasetVersion, related_name="tables")
@@ -533,6 +537,8 @@ class DatasetTable(models.Model):
 
 class DatasetField(models.Model):
     """Exposed metadata per field."""
+
+    objects = models.Manager()
 
     table = models.ForeignKey(DatasetTable, on_delete=models.CASCADE, related_name="fields")
     name = models.CharField(max_length=100)
