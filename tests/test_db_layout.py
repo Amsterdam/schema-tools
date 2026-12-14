@@ -5,6 +5,7 @@ from schematools.domain.graph.objects import (
     Dataset,
     DatasetVersion,
     Field,
+    FieldItems,
     Graph,
     SemVer,
     Table,
@@ -59,7 +60,11 @@ def test_nested_tables_keep_authored_origins():
     revision = Field("volgnummer", table=table, type="integer", required=True)
     table.identifier_fields = (code, revision)
     nested = Field(
-        "gebruiksdoel", table=table, type="array", item_type="object", shortname_override="doel"
+        "gebruiksdoel",
+        table=table,
+        type="array",
+        items=FieldItems(type="object"),
+        shortname_override="doel",
     )
     value = Field("omschrijving", table=table, parent_field=nested, shortname_override="oms")
     nested.subfields = (value,)
@@ -126,7 +131,7 @@ def test_version_bindings_preserve_origins_for_shared_storage():
         table.identifier_fields = (key,)
         table.fields = (key,)
         tables.append(table)
-    child = Field("notes", table=tables[1], type="array", item_type="object")
+    child = Field("notes", table=tables[1], type="array", items=FieldItems(type="object"))
     child.subfields = (Field("text", table=tables[1], parent_field=child),)
     tables[1].fields += (child,)
     dataset.versions = tuple(

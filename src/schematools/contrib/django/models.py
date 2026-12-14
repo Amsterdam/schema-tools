@@ -192,42 +192,6 @@ class Dataset(models.Model):
         self._old_schema_data = (
             self.schema_data if "schema_data" in self.__dict__ and not self._state.adding else None
         )
-        # Snapshot invalidation must not change legacy import change detection.
-        self._snapshot_schema_data: str | None = None
-
-    def save(self, *args, **kwargs):
-        """Perform a final data validation check, and additional updates."""
-        update_fields = kwargs.get("update_fields")
-        writes_schema = update_fields is None or "schema_data" in update_fields
-        if self.schema_data_changed() and (self.schema_data or not self._state.adding):
-            self.__dict__.pop("schema", None)  # clear cached property
-            # Legacy writes cannot keep the authored graph projection in sync.
-            if writes_schema and self.schema_data != self._snapshot_schema_data:
-                self.graph_snapshot = None  # ty: ignore[invalid-assignment]
-                if update_fields is not None:
-                    kwargs["update_fields"] = {*update_fields, "graph_snapshot"}
-            # The extra "and" above avoids the transaction savepoint for an empty dataset.
-            # Ensure both changes are saved together
-            with transaction.atomic():
-                super().save(*args, **kwargs)
-                self.save_schema_tables()
-                if writes_schema:
-                    self._snapshot_schema_data = self.__dict__.get("schema_data")
-        else:
-            super().save(*args, **kwargs)
-
-    save.alters_data = True
-
-    @classmethod
-    def from_db(cls, db, field_names, values):
-        instance = super().from_db(db, field_names, values)
-        instance._snapshot_schema_data = instance.__dict__.get("schema_data")
-        return instance
-
-    def refresh_from_db(self, using=None, fields=None, *args, **kwargs):
-        super().refresh_from_db(using, fields, *args, **kwargs)
-        if fields is None or "schema_data" in fields:
-            self._snapshot_schema_data = self.__dict__.get("schema_data")
 
     @classmethod
     def name_from_schema(cls, schema: DatasetSchema) -> str:
@@ -258,8 +222,10 @@ class Dataset(models.Model):
             enable_db=enable_db,
         )
         obj._loader = schema.loader  # retain collection on saving
-        obj.save()
         obj.__dict__["schema"] = schema  # Avoid serializing/deserializing the schema data
+        with transaction.atomic():
+            obj.save()
+            obj.save_schema_tables()
         return obj
 
     def save_for_schema(self, schema: DatasetSchema, path: str) -> bool:
@@ -277,19 +243,20 @@ class Dataset(models.Model):
         self.path = path
         self._loader = schema.loader  # retain collection on saving
 
-        if changed:
-            self.save(
-                update_fields=[
-                    "schema_data",
-                    "view_data",
-                    "auth",
-                    "default_version",
-                    "enable_api",
-                    "path",
-                ]
-            )
-
         self.__dict__["schema"] = schema  # Avoid serializing/deserializing the schema data
+        if changed:
+            with transaction.atomic():
+                self.save(
+                    update_fields=[
+                        "schema_data",
+                        "view_data",
+                        "auth",
+                        "default_version",
+                        "enable_api",
+                        "path",
+                    ]
+                )
+                self.save_schema_tables()
         return changed
 
     def save_schema_tables(self):
@@ -578,6 +545,9 @@ class Profile(models.Model):
     name = models.CharField(max_length=100)
     scopes = models.CharField(max_length=255)
     schema_data = models.TextField(_("Amsterdam Schema Contents"), validators=[validate_json])
+    graph_snapshot = models.TextField(
+        _("Graph snapshot"), null=True, blank=True, validators=[validate_json]
+    )
 
     objects = models.Manager()
 
@@ -618,6 +588,9 @@ class Scope(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
     name = models.CharField(max_length=100)
     schema_data = models.TextField(_("Amsterdam Schema Contents"), validators=[validate_json])
+    graph_snapshot = models.TextField(
+        _("Graph snapshot"), null=True, blank=True, validators=[validate_json]
+    )
     schema_ref = models.TextField(_("Schema reference"), null=True, blank=True, unique=True)
 
     objects = models.Manager()
@@ -654,6 +627,9 @@ class Publisher(models.Model):
     id = models.CharField(max_length=100, primary_key=True)
     name = models.CharField(max_length=100)
     schema_data = models.TextField(_("Amsterdam Schema Contents"), validators=[validate_json])
+    graph_snapshot = models.TextField(
+        _("Graph snapshot"), null=True, blank=True, validators=[validate_json]
+    )
 
     objects = models.Manager()
 

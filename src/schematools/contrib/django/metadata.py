@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
-from collections.abc import Mapping
-from copy import deepcopy
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import requests
@@ -17,13 +17,41 @@ from django.core.management import BaseCommand, call_command
 from django.db import transaction
 from more_ds.network.url import URL
 
-from schematools.contrib.django.models import Dataset, DatasetField, DatasetTable, DatasetVersion
+from schematools.contrib.django.models import (
+    Dataset,
+    DatasetField,
+    DatasetTable,
+    DatasetVersion,
+    Profile,
+    Publisher,
+    Scope,
+)
+from schematools.db.catalog import project_graph
 from schematools.db.layout import Layout, PhysicalTable, plan_layout
-from schematools.domain.graph import DatabaseGraphRepository, JsonGraphRepository
+from schematools.domain.graph import JsonGraphRepository
 from schematools.domain.graph.objects import Graph
-from schematools.domain.graph.repositories import JsonRepositoryDocuments
+from schematools.domain.graph.repositories import DatasetSource
 from schematools.loaders import FileSystemSchemaLoader
 from schematools.naming import to_snake_case
+
+logger = logging.getLogger(__name__)
+
+
+def _check_snapshot_identity(stored: object, record_id: str, kind: str) -> None:
+    label = f"{kind} {record_id!r}"
+    if stored is None:
+        logger.warning("Replacing missing %s snapshot from source.", label)
+        return
+    if not isinstance(stored, str):
+        raise TypeError(f"Expected stored {label} snapshot to be JSON text.")
+    try:
+        previous = json.loads(stored)
+    except json.JSONDecodeError:
+        logger.warning("Replacing invalid %s snapshot from source.", label)
+        return
+    body = previous.get(kind) if isinstance(previous, dict) else None
+    if isinstance(body, dict) and "id" in body and body["id"] != record_id:
+        raise ValueError(f"Catalog {label} collides with stored identity {body['id']!r}.")
 
 
 @dataclass
@@ -64,43 +92,6 @@ class DatasetMetadata:
                 dataset=dataset, version=version_id, defaults={"status": status}
             )
             version.tables.set([tables[name] for name in members])
-
-
-def _legacy_dataset(
-    documents: JsonRepositoryDocuments, graph: Graph, dataset_id: str
-) -> dict[str, Any]:
-    data = deepcopy(documents.datasets[dataset_id])
-    scopes = {scope["id"]: scope for _, scope in documents.scopes}
-    aliases = {ref.lstrip("/").removesuffix(".json"): scope for ref, scope in documents.scopes}
-
-    def inline_auth(value):
-        if isinstance(value, dict) and "$ref" in value:
-            return deepcopy(aliases[value["$ref"].lstrip("/").removesuffix(".json")])
-        if isinstance(value, list):
-            return [inline_auth(item) for item in value]
-        return value
-
-    def inline_fields(element):
-        if "auth" in element:
-            element["auth"] = inline_auth(element["auth"])
-        if element.get("type") == "object":
-            for field in element.get("properties", {}).values():
-                inline_fields(field)
-
-    for version_id, version in data["versions"].items():
-        version["tables"] = deepcopy(documents.version_tables[(dataset_id, version_id)])
-        for table in version["tables"]:
-            inline_fields(table)
-            inline_fields(table["schema"])
-    dataset = graph.get_dataset(dataset_id)
-    if dataset.publisher is not None and (
-        not isinstance(data.get("publisher"), str) or data["publisher"] == dataset.publisher.name
-    ):
-        data["publisher"] = deepcopy(
-            next(p for p in documents.publishers if p["id"] == dataset.publisher.id)
-        )
-    data["auth"] = [deepcopy(scopes[scope.id]) for scope in dataset.scopes]
-    return data
 
 
 def _table_metadata(physical: PhysicalTable, dataset_id: str) -> TableMetadata:
@@ -148,17 +139,16 @@ def _table_metadata(physical: PhysicalTable, dataset_id: str) -> TableMetadata:
 
 
 def _prepare_dataset(
-    documents: JsonRepositoryDocuments,
     graph: Graph,
     layout: Layout,
     dataset_id: str,
-    path: str,
+    source: DatasetSource,
+    snapshot: dict[str, Any],
     existing: Dataset | None,
-) -> DatasetMetadata | None:
+) -> DatasetMetadata:
     dataset = graph.get_dataset(dataset_id)
-    encoded = json.dumps(_legacy_dataset(documents, graph, dataset_id))
-    if existing is not None and existing.schema_data == encoded and existing.path == path:
-        return None
+    if existing is not None:
+        _check_snapshot_identity(existing.graph_snapshot, dataset_id, "dataset")
     tables = {}
     versions = {}
     for version in dataset.versions:
@@ -173,11 +163,10 @@ def _prepare_dataset(
     return DatasetMetadata(
         to_snake_case(dataset_id),
         {
-            "schema_data": encoded,
-            "graph_snapshot": json.dumps(documents.dataset_snapshot(dataset_id)),
-            "view_data": _read_sidecar(documents.dataset_locations[dataset_id]),
+            "graph_snapshot": json.dumps(snapshot, sort_keys=True, separators=(",", ":")),
+            "view_data": _read_sidecar(source.location),
             "auth": " ".join(sorted(scope.id for scope in dataset.scopes)),
-            "path": str(path),
+            "path": source.path,
             "default_version": dataset.default_version,
             "enable_api": any(version.enable_api for version in dataset.versions),
         },
@@ -231,42 +220,38 @@ def _select_sources(options: Mapping[str, Any]) -> dict[str, tuple[JsonGraphRepo
     selected = {}
     for root, file in selections:
         repository = repositories[root]
-        documents = repository.documents()
-        for dataset_id, location in documents.dataset_locations.items():
+        dataset_sources = repository.dataset_sources()
+        for dataset_id, source in dataset_sources.items():
+            location = source.location
             if not isinstance(location, Path):
                 raise TypeError("Expected filesystem dataset locations.")
             if (file.is_dir() and location.is_relative_to(file)) or location == file:
-                key = dataset_id if file.is_dir() else documents.dataset_paths[dataset_id]
+                key = dataset_id if file.is_dir() else source.path
                 selected[key] = (repository, dataset_id)
     return selected
 
 
 def import_metadata(command: BaseCommand, options: Mapping[str, Any]) -> None:
     selected = _select_sources(options)
-    baseline = DatabaseGraphRepository().materialize()
     current = {row.name: row for row in Dataset.objects.all()}
-    # Catalog names are operational identifiers; the baseline uses authored IDs.
-    current = {
-        to_snake_case(dataset_id): current[to_snake_case(dataset_id)]
-        for dataset_id in baseline.datasets
-    }
     layouts = {}
+    catalogs = {}
     plan = []
     for repository, dataset_id in selected.values():
         graph = repository.materialize()
         if repository not in layouts:
             layouts[repository] = plan_layout(graph)
-        documents = repository.documents()
-        prepared = _prepare_dataset(
-            documents,
-            graph,
-            layouts[repository],
-            dataset_id,
-            documents.dataset_paths[dataset_id],
-            current.get(to_snake_case(dataset_id)),
+            catalogs[repository] = project_graph(graph)
+        plan.append(
+            _prepare_dataset(
+                graph,
+                layouts[repository],
+                dataset_id,
+                repository.dataset_sources()[dataset_id],
+                catalogs[repository].datasets[dataset_id],
+                current.get(to_snake_case(dataset_id)),
+            )
         )
-        if prepared is not None:
-            plan.append(prepared)
 
     with transaction.atomic():
         if selected and current:
@@ -287,3 +272,110 @@ def import_metadata(command: BaseCommand, options: Mapping[str, Any]) -> None:
             )
         if not plan:
             command.stdout.write("No new datasets imported")
+
+
+def _index_catalog_rows(
+    rows: Iterable[dict[str, Any]], kind: str
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    current = {}
+    identities = {}
+    for row in rows:
+        key = row["pk"].replace("/", "_").lower()
+        if key in current:
+            raise ValueError(f"Duplicate {kind} catalog key {key!r}.")
+        current[key] = row
+        stored = row["graph_snapshot"]
+        if stored is None:
+            continue
+        try:
+            snapshot = json.loads(stored)
+        except json.JSONDecodeError:
+            logger.debug(
+                "Unreadable %s snapshot %r; locating selected records by catalog key.",
+                kind,
+                row["pk"],
+            )
+            continue
+        body = snapshot.get(kind) if isinstance(snapshot, dict) else None
+        if isinstance(body, dict) and isinstance(body.get("id"), str):
+            record_id = body["id"]
+            if record_id in identities:
+                raise ValueError(f"Duplicate {kind} identity {record_id!r} in catalog.")
+            identities[record_id] = row
+    return current, identities
+
+
+def import_catalog_metadata(
+    command: BaseCommand,
+    kind: Literal["publisher", "scope", "profile"],
+    files: list[str | Path],
+    schema_url: str,
+) -> None:
+    """Prepare selected auxiliary records against complete source graph context."""
+    repositories: dict[Path | str, JsonGraphRepository] = {}
+    selections = []
+    if files:
+        for filename in files:
+            path = Path(filename).resolve()
+            data = json.loads(path.read_text())
+            if not isinstance(data, dict) or data.get("type", kind) != kind:
+                raise ValueError(f"Expected a {kind} definition in {path!s}.")
+            root = next(
+                (parent for parent in path.parents if (parent / "datasets").is_dir()), None
+            )
+            if root is None:
+                raise ValueError(f"No complete schema repository root found for {path!s}.")
+            repositories.setdefault(root, JsonGraphRepository(root))
+            selections.append((root, data["id"]))
+    else:
+        command.stdout.write(f"Loading {kind}s from {schema_url}")
+        repositories[schema_url] = JsonGraphRepository(schema_url)
+    selected = {}
+    for root, repository in repositories.items():
+        catalog = project_graph(repository.materialize())
+        records = {
+            "publisher": catalog.publishers,
+            "scope": catalog.scopes,
+            "profile": catalog.profiles,
+        }[kind]
+        ids = (
+            [record_id for selection, record_id in selections if selection == root]
+            if files
+            else list(records)
+        )
+        for record_id in ids:
+            if record_id not in records:
+                raise ValueError(f"Selected {kind} {record_id!r} is absent from {str(root)!r}.")
+            selected[record_id] = records[record_id]
+
+    model = {"publisher": Publisher, "scope": Scope, "profile": Profile}[kind]
+    fields = ["pk", "name", "graph_snapshot"]
+    if kind == "profile":
+        fields.append("scopes")
+    current, identities = _index_catalog_rows(model.objects.values(*fields), kind)
+    plan = []
+    selected_keys = {}
+    for record_id, record in selected.items():
+        body = record[kind]
+        key = record_id.replace("/", "_").lower()
+        previous = identities.get(record_id) or current.get(key)
+        pk = previous["pk"] if previous else key
+        if pk in selected_keys and selected_keys[pk] != record_id:
+            raise ValueError(f"Catalog {kind} key {pk!r} collides for {record_id!r}.")
+        selected_keys[pk] = record_id
+        values = {
+            "name": body["name"] if body["name"] is not None else record_id,
+            "graph_snapshot": json.dumps(record, sort_keys=True, separators=(",", ":")),
+        }
+        if kind == "profile":
+            values["scopes"] = json.dumps(body["scopes"])
+        if previous is not None:
+            _check_snapshot_identity(previous["graph_snapshot"], record_id, kind)
+        plan.append((pk, values, previous is not None))
+    with transaction.atomic():
+        for pk, values, exists in plan:
+            if exists:
+                model.objects.filter(pk=pk).update(**values)
+            else:
+                model.objects.bulk_create([model(id=pk, **values)])
+    command.stdout.write(f"Imported {kind}s: {len(plan)}" if plan else f"No new {kind}s imported.")

@@ -9,7 +9,8 @@ from django.utils import timezone
 
 from schematools.contrib.django import models
 from schematools.contrib.django.management.commands.import_schemas import Command
-from schematools.domain.graph import DatabaseGraphRepository
+from schematools.db.catalog import project_graph
+from schematools.domain.graph import DatabaseGraphRepository, JsonGraphRepository
 from schematools.exceptions import DatasetTableNotFound
 from tests.test_graph_repository import _repository, _write_json
 
@@ -21,10 +22,14 @@ def metadata_repository(tmp_path):
         data = json.loads(path.read_text())
         data["publisher"] = {"$ref": "/publishers/agency"}
         _write_json(path, data)
+    catalog = project_graph(JsonGraphRepository(tmp_path).materialize())
     for path in (tmp_path / "publishers").glob("*.json"):
         data = json.loads(path.read_text())
         models.Publisher.objects.create(
-            id=data["id"], name=data["name"], schema_data=path.read_text()
+            id=data["id"],
+            name=data["name"],
+            schema_data=path.read_text(),
+            graph_snapshot=json.dumps(catalog.publishers[data["id"]]),
         )
     for path in (tmp_path / "scopes").glob("*/*.json"):
         data = json.loads(path.read_text())
@@ -33,6 +38,7 @@ def metadata_repository(tmp_path):
             name=data["name"],
             schema_ref=path.relative_to(tmp_path).with_suffix("").as_posix(),
             schema_data=path.read_text(),
+            graph_snapshot=json.dumps(catalog.scopes[data["id"]]),
         )
     return tmp_path
 
@@ -74,6 +80,32 @@ def test_metadata_import_persists_graph_and_catalog(metadata_repository):
 
 
 @pytest.mark.django_db
+def test_metadata_reimport_refreshes_snapshot_and_leaves_legacy_backup_untouched(
+    metadata_repository, capsys
+):
+    root = metadata_repository
+    source = root / "datasets" / "alpha" / "dataset.json"
+    data = json.loads(source.read_text())
+    data["metadata"] = {"feature": False, "limit": 1}
+    _write_json(source, data)
+    call_command("import_schemas", schema_url=root, migrate_tables=False, create_tables=False)
+    row = models.Dataset.objects.get(name="alpha")
+    before = json.dumps(json.loads(row.graph_snapshot), indent=2)
+    models.Dataset.objects.filter(pk=row.pk).update(
+        graph_snapshot=before, schema_data="untouched upgrade backup"
+    )
+    capsys.readouterr()
+
+    call_command("import_schemas", schema_url=root, migrate_tables=False, create_tables=False)
+
+    row.refresh_from_db()
+    assert "Updated alpha" in capsys.readouterr().out
+    assert row.graph_snapshot != before
+    assert json.loads(row.graph_snapshot)["dataset"]["metadata"] == {"feature": False, "limit": 1}
+    assert row.schema_data == "untouched upgrade backup"
+
+
+@pytest.mark.django_db
 def test_metadata_import_selection_changes_and_sidecars(metadata_repository, capsys):
     root = metadata_repository
     alpha_path = root / "datasets" / "alpha" / "dataset.json"
@@ -96,15 +128,15 @@ def test_metadata_import_selection_changes_and_sidecars(metadata_repository, cap
     assert alpha.view_data == "SELECT 'sidecar, never execute';"
     models.Dataset.objects.filter(pk=alpha.pk).update(enable_db=False, enable_api=False)
     alpha.tables.filter(name="source").update(enable_geosearch=False)
-    sql_path.write_text("SELECT 'SQL-only changes do not trigger import';")
+    sql_path.write_text("SELECT 'refreshed sidecar';")
     capsys.readouterr()
 
     call_command("import_schemas", alpha_path, migrate_tables=False)
     alpha.refresh_from_db()
-    assert "No new datasets imported" in capsys.readouterr().out
-    assert not alpha.enable_db and not alpha.enable_api
-    assert not alpha.tables.get(name="source").enable_geosearch
-    assert alpha.view_data == "SELECT 'sidecar, never execute';"
+    assert "Updated alpha" in capsys.readouterr().out
+    assert alpha.enable_api and not alpha.enable_db
+    assert alpha.tables.get(name="source").enable_geosearch
+    assert alpha.view_data == "SELECT 'refreshed sidecar';"
 
     changed = json.loads(alpha_path.read_text())
     changed["title"] = "New catalog definition without physical deployment"
@@ -112,10 +144,13 @@ def test_metadata_import_selection_changes_and_sidecars(metadata_repository, cap
     _write_json(alpha_path, changed)
     call_command("import_schemas", alpha_path.parent, migrate_tables=False)
     alpha.refresh_from_db()
-    assert alpha.schema.title == "New catalog definition without physical deployment"
+    assert (
+        DatabaseGraphRepository().materialize().get_dataset("alpha").title
+        == "New catalog definition without physical deployment"
+    )
     assert alpha.enable_api and not alpha.enable_db
     assert alpha.tables.get(name="source").fields.filter(name="extra").exists()
-    assert alpha.view_data == "SELECT 'SQL-only changes do not trigger import';"
+    assert alpha.view_data == "SELECT 'refreshed sidecar';"
     assert models.Dataset.objects.count() == 2
 
 
@@ -155,12 +190,9 @@ def test_metadata_schema_url_subtree_preserves_selection_and_repository_paths(
     assert alpha.path == "nested/alpha"
     assert alpha.view_data == "SELECT 'sidecar only'"
     assert alpha.tables.get(name="source").db_table == "alpha_source_v1"
-    assert (
-        alpha.schema.get_table_by_id("source", include_nested=False, include_through=False)
-        .get_field_by_id("target")
-        .relation
-        == "beta:places"
-    )
+    fields = json.loads(alpha.graph_snapshot)["tables"][0]["fields"]
+    target = next(field for field in fields if field["id"] == "target")
+    assert target["relation"]["target"] == ["beta", "places", "1.0.0"]
 
 
 @pytest.mark.django_db
@@ -185,6 +217,7 @@ def test_metadata_preparation_fails_before_catalog_mutation(metadata_repository,
         path = root / "datasets" / "beta" / "dataset.json"
         data = json.loads(path.read_text())
         data["versions"]["v2"] = json.loads(json.dumps(data["versions"]["v1"]))
+        data["versions"]["v2"]["tables"][0]["version"] = "1.1.0"
         data["versions"]["v2"]["tables"][0]["schema"]["properties"]["extra"] = {"type": "string"}
         _write_json(path, data)
         error = ValueError
