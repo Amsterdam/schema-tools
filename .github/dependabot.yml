@@ -15,3 +15,24 @@ updates:
         update-types:
         - "minor"
         - "patch"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  # Temporary configuration for the schema-tools-v10 branch
+  - package-ecosystem: "uv"
+    directory: "/"
+    target-branch: "schema-tools-v10"
+    schedule:
+      interval: "weekly"
+    groups:
+      uv-minor-and-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+  - package-ecosystem: "github-actions"
+    target-branch: "schema-tools-v10"
+    directory: "/"
+    schedule:
+      interval: "weekly"
