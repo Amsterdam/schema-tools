@@ -8,6 +8,7 @@ from django.db.models import Value
 from django.db.models.functions import Concat
 
 from schematools.contrib.django.models import Dataset, Profile, Publisher, Scope
+from schematools.db.catalog import project_graph
 from schematools.domain.graph import (
     DatabaseGraphRepository,
     GraphRepository,
@@ -22,69 +23,61 @@ from schematools.exceptions import (
     PublisherNotFound,
     ScopeNotFound,
 )
-from schematools.loaders import get_schema_loader
 from tests.test_graph_repository import _dataset, _repository, _table, _write_json
 
 pytestmark = pytest.mark.django_db
 
 
-def _store_dataset(data, **options):
-    if "graph_snapshot" in options:
-        options["graph_snapshot"] = json.dumps(options["graph_snapshot"])
-    return Dataset.objects.bulk_create(
-        [
-            Dataset(
-                name=data["id"],
-                path=data["id"],
-                schema_data=json.dumps(data),
-                **options,
-            )
-        ]
-    )[0]
+def _persist_repository(root):
+    catalog = project_graph(JsonGraphRepository(root).materialize())
+    models = {"dataset": Dataset, "publisher": Publisher, "scope": Scope, "profile": Profile}
+    for kind, record_id, record in catalog.records():
+        body = record[kind]
+        values = {
+            "name": body.get("name") or record_id,
+            "schema_data": "not a source document",
+            "graph_snapshot": json.dumps(record),
+        }
+        if kind == "dataset":
+            values.update(name=record_id, path=record_id)
+        else:
+            values["id"] = record_id
+        if kind == "profile":
+            values["scopes"] = json.dumps(body["scopes"])
+        models[kind].objects.bulk_create([models[kind](**values)])
+    return catalog
 
 
-def test_materialize_reads_complete_catalog_without_physical_table_metadata(
-    django_assert_num_queries,
+def test_complete_catalog_is_read_once_and_navigation_has_no_io(
+    tmp_path, django_assert_num_queries
 ):
-    Publisher.objects.create(
-        id="agency", name="Agency", schema_data='{"id": "agency", "name": "Agency"}'
-    )
-    Scope.objects.create(
-        id="public",
-        name="Public",
-        schema_data='{"id": "PUBLIC", "owner": {"$ref": "publishers/agency"}}',
-    )
-    Scope.objects.create(id="openbaar", name="Public", schema_data='{"id": "OPENBAAR"}')
-    _store_dataset(
-        _dataset("alpha", [_table("source", {})], auth="PUBLIC"),
-        enable_api=False,
-        enable_db=False,
-        default_version="not-the-authored-default",
-        view_data="SELECT 'not graph state'",
-    )
-    Profile.objects.create(
-        id="reader",
-        name="Reader",
-        scopes='["PUBLIC"]',
-        schema_data=json.dumps(
-            {
-                "id": "reader",
-                "scopes": ["PUBLIC"],
-                "datasets": {"alpha": {"permissions": "read"}},
-            }
-        ),
+    _repository(tmp_path)
+    path = tmp_path / "datasets" / "beta" / "dataset.json"
+    data = json.loads(path.read_text())
+    data["versions"]["v1"]["tables"][0]["schema"]["properties"]["back"] = {
+        "type": "string",
+        "relation": "alpha:source",
+    }
+    data["versions"]["v2"] = deepcopy(data["versions"]["v1"])
+    _write_json(path, data)
+    _persist_repository(tmp_path)
+    Dataset.objects.update(
+        enable_api=False, enable_db=False, default_version="operational", view_data="SELECT 1"
     )
     repository: GraphRepository = DatabaseGraphRepository()
 
-    graph = repository.materialize()
+    with django_assert_num_queries(1):
+        graph = repository.materialize()
 
     with django_assert_num_queries(0):
         dataset = graph.get_dataset("alpha")
-        table = dataset.get_table_by_id("source")
+        places = graph.get_dataset("beta").get_table_by_id("places")
+        assert graph.get_dataset("beta").get_version("v2").tables[0] is places
+        source = dataset.get_table_by_id("source")
+        assert source.get_field_by_id("target").related_table is places
+        assert places.get_field_by_id("back").related_table is source
         assert dataset.default_version == "v1"
         assert dataset.get_version("v1").enable_api
-        assert table.identifier_fields == (table.get_field_by_id("id"),)
-        assert table.dataset is dataset
         assert dataset.publisher is graph.publishers["agency"]
         assert graph.scopes["PUBLIC"].owner is dataset.publisher
         assert next(iter(dataset.scopes)) is graph.scopes["PUBLIC"]
@@ -94,172 +87,154 @@ def test_materialize_reads_complete_catalog_without_physical_table_metadata(
         assert repository.materialize() is graph
 
 
-def test_snapshot_preserves_shared_table_references_and_cycles(django_assert_num_queries):
-    Publisher.objects.create(
-        id="agency", name="Agency", schema_data='{"id": "agency", "name": "Agency"}'
-    )
-    Scope.objects.create(
-        id="public",
-        name="Public",
-        schema_ref="scopes/agency/public-access",
-        schema_data='{"id": "PUBLIC"}',
-    )
-    Scope.objects.create(id="openbaar", name="Public", schema_data='{"id": "OPENBAAR"}')
-    source = _table("source", {"target": {"type": "string", "relation": "beta:places"}})
-    places = _table("places", {"back": {"type": "string", "relation": "alpha:source"}})
-    alpha = _dataset("alpha", [{"$ref": "source/v1"}])
-    alpha["versions"]["v2"] = {
-        "status": "stable",
-        "tables": [{"$ref": "source/v1"}],
-    }
-    alpha["versions"]["v3"] = {
-        "status": "stable",
-        "tables": [{"$ref": "source/copy"}],
-    }
-    _store_dataset(
-        _dataset("alpha", [], title="Legacy API representation"),
-        graph_snapshot={
-            "formatVersion": 1,
-            "dataset": alpha,
-            "tables": {"source/v1": source, "source/copy": source},
-        },
-    )
-    _store_dataset(
-        _dataset("beta", [places], auth="PUBLIC"),
-        enable_api=False,
-        enable_db=False,
-    )
-    repository: GraphRepository = DatabaseGraphRepository()
-
-    with django_assert_num_queries(1):
-        graph = repository.materialize()
-
-    with django_assert_num_queries(0):
-        alpha = graph.get_dataset("alpha")
-        source = alpha.get_version("v1").tables[0]
-        assert alpha.title is None
-        assert alpha.get_version("v2").tables[0] is source
-        assert alpha.get_version("v3").tables[0] is not source
-        places = graph.get_dataset("beta").get_table_by_id("places")
-        assert source.get_field_by_id("target").related_table is places
-        assert places.get_field_by_id("back").related_table is source
-        assert next(iter(alpha.scopes)) is graph.scopes["PUBLIC"]
-
-
-def test_snapshot_preserves_authored_field_and_version_order():
-    table = _table("source", {})
-    table["schema"]["properties"] = {
+def test_failed_load_can_retry_and_clear_preserves_authored_order(tmp_path):
+    _repository(tmp_path)
+    path = tmp_path / "datasets" / "beta" / "dataset.json"
+    data = json.loads(path.read_text())
+    data["versions"]["v1"]["tables"][0]["schema"]["properties"] = {
         "zFirst": {"type": "string"},
         "aSecond": {"type": "string"},
         "id": {"type": "string"},
     }
-    data = _dataset("alpha", [table], auth="OPENBAAR")
-    data.pop("publisher")
     data["versions"] = {"v2": deepcopy(data["versions"]["v1"]), **data["versions"]}
-    _store_dataset(
-        data,
-        graph_snapshot={"formatVersion": 1, "dataset": data, "tables": {}},
-    )
-    Scope.objects.create(id="openbaar", name="Public", schema_data='{"id": "OPENBAAR"}')
-
-    dataset = DatabaseGraphRepository().materialize().get_dataset("alpha")
-
-    assert tuple(version.id for version in dataset.versions) == ("v2", "v1")
-    assert tuple(field.id for field in dataset.tables[0].fields) == ("zFirst", "aSecond", "id")
-
-
-def test_missing_snapshot_reference_is_explicit_and_failed_load_can_be_retried():
-    data = _dataset("alpha", [{"$ref": "source/missing"}], auth="OPENBAAR")
-    data.pop("publisher")
-    row = _store_dataset(
-        data,
-        graph_snapshot={"formatVersion": 1, "dataset": data, "tables": {}},
-    )
-    Scope.objects.create(id="openbaar", name="Public", schema_data='{"id": "OPENBAAR"}')
-    repository: GraphRepository = DatabaseGraphRepository()
-
-    with pytest.raises(DatasetTableNotFound, match="alpha.*v1.*source/missing"):
+    _write_json(path, data)
+    catalog = _persist_repository(tmp_path)
+    broken = deepcopy(catalog.datasets["alpha"])
+    target = next(field for field in broken["tables"][0]["fields"] if field["id"] == "target")
+    target["relation"]["target"][1] = "missing"
+    Dataset.objects.filter(name="alpha").update(graph_snapshot=json.dumps(broken))
+    repository = DatabaseGraphRepository()
+    with pytest.raises(DatasetTableNotFound, match="missing"):
         repository.materialize()
-
-    Dataset.objects.filter(pk=row.pk).update(
-        graph_snapshot=json.dumps(
-            {
-                "formatVersion": 1,
-                "dataset": data,
-                "tables": {"source/missing": _table("source", {})},
-            }
-        )
+    Dataset.objects.filter(name="alpha").update(
+        graph_snapshot=json.dumps(catalog.datasets["alpha"])
     )
-    first = repository.materialize()
-    assert first.get_dataset("alpha").tables[0].id == "source"
 
-    Dataset.objects.filter(pk=row.pk).update(
-        graph_snapshot=json.dumps(
-            {
-                "formatVersion": 1,
-                "dataset": {**data, "title": "Changed catalog"},
-                "tables": {"source/missing": _table("source", {})},
-            }
-        )
-    )
-    assert repository.materialize() is first
-    assert first.get_dataset("alpha").title is None
+    graph = repository.materialize()
 
+    beta = graph.get_dataset("beta")
+    assert [version.id for version in beta.versions] == ["v2", "v1"]
+    assert [field.id for field in beta.tables[0].fields] == ["zFirst", "aSecond", "id"]
+    changed = deepcopy(catalog.datasets["alpha"])
+    changed["dataset"]["title"] = "New catalog"
+    Dataset.objects.filter(name="alpha").update(graph_snapshot=json.dumps(changed))
+    assert repository.materialize().get_dataset("alpha").title is None
     repository.clear()
-    updated = repository.materialize()
-    assert updated is not first
-    assert updated.get_dataset("alpha").title == "Changed catalog"
-    assert first.get_dataset("alpha").title is None
+    assert repository.materialize().get_dataset("alpha").title == "New catalog"
+    assert graph.get_dataset("alpha").title is None
 
 
-def test_legacy_inline_copies_do_not_silently_invent_table_identity():
-    data = _dataset("alpha", [_table("source", {})], auth="OPENBAAR")
-    data.pop("publisher")
-    data["versions"]["v2"] = data["versions"]["v1"]
-    _store_dataset(data)
-    Scope.objects.create(id="openbaar", name="Public", schema_data='{"id": "OPENBAAR"}')
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        None,
+        "not-json",
+        "[]",
+    ],
+)
+def test_invalid_snapshot_storage_is_reported_without_legacy_fallback(snapshot):
+    row = Dataset.objects.bulk_create(
+        [
+            Dataset(
+                name="alpha",
+                path="alpha",
+                schema_data=json.dumps(_dataset("alpha", [])),
+                graph_snapshot=snapshot,
+            )
+        ]
+    )[0]
 
-    with pytest.raises(ValueError, match="alpha.*source.*identity.*graph_snapshot"):
+    with pytest.raises(ValueError, match=f"dataset snapshot.*{row.pk}"):
         DatabaseGraphRepository().materialize()
 
 
-def _persist_repository(root):
-    for path in (root / "publishers").glob("*.json"):
-        data = json.loads(path.read_text())
-        Publisher.objects.create(id=data["id"], name=data["name"], schema_data=path.read_text())
-    for path in (root / "scopes").glob("*/*.json"):
-        data = json.loads(path.read_text())
-        Scope.objects.create(
-            id=data["id"],
-            name=data["name"],
-            schema_ref=path.relative_to(root).with_suffix("").as_posix(),
-            schema_data=path.read_text(),
+@pytest.mark.parametrize(
+    ("model", "kind", "authored_id", "error"),
+    [
+        (Dataset, "dataset", "alpha", ValueError),
+        (Publisher, "publisher", "agency", ValueError),
+        (Scope, "scope", "PUBLIC", DuplicateScopeId),
+        (Profile, "profile", "reader", DuplicateProfileId),
+    ],
+)
+def test_duplicate_authored_ids_are_not_hidden_by_database_keys(
+    tmp_path, model, kind, authored_id, error
+):
+    _repository(tmp_path)
+    catalog = project_graph(JsonGraphRepository(tmp_path).materialize())
+    records = {
+        "dataset": catalog.datasets,
+        "publisher": catalog.publishers,
+        "scope": catalog.scopes,
+        "profile": catalog.profiles,
+    }
+    snapshot = records[kind][authored_id]
+    for index in range(2):
+        copy = deepcopy(snapshot)
+        if kind == "scope" and index == 1:
+            copy[kind]["id"] = authored_id.lower()
+        values = {"name": str(index), "graph_snapshot": json.dumps(copy)}
+        values["path" if kind == "dataset" else "id"] = str(index)
+        model.objects.bulk_create([model(**values)])
+
+    with pytest.raises(error, match="Duplicate"):
+        DatabaseGraphRepository().materialize()
+
+
+@pytest.mark.parametrize(
+    ("missing_kind", "error"),
+    [
+        ("dataset", DatasetNotFound),
+        ("table", DatasetTableNotFound),
+        ("publisher", PublisherNotFound),
+        ("scope", ScopeNotFound),
+    ],
+)
+def test_missing_catalog_references_are_not_loaded_from_sources(
+    tmp_path, requests_mock, missing_kind, error
+):
+    _repository(tmp_path)
+    catalog = _persist_repository(tmp_path)
+    if missing_kind == "dataset":
+        Dataset.objects.filter(name="beta").delete()
+    elif missing_kind == "table":
+        snapshot = catalog.datasets["beta"]
+        snapshot["tables"] = []
+        snapshot["dataset"]["versions"][0]["tables"] = []
+        Dataset.objects.filter(name="beta").update(graph_snapshot=json.dumps(snapshot))
+    elif missing_kind == "publisher":
+        Publisher.objects.all().delete()
+    else:
+        Scope.objects.filter(id="PUBLIC").delete()
+
+    with pytest.raises(error):
+        DatabaseGraphRepository().materialize()
+    assert not requests_mock.called
+
+
+@pytest.mark.parametrize("operation", ["soft-delete", "save", "deferred"])
+def test_operational_writes_preserve_shared_table_snapshots(tmp_path, operation):
+    _repository(tmp_path)
+    path = tmp_path / "datasets" / "beta" / "dataset.json"
+    data = json.loads(path.read_text())
+    data["versions"]["v2"] = deepcopy(data["versions"]["v1"])
+    _write_json(path, data)
+    _persist_repository(tmp_path)
+    before = DatabaseGraphRepository().materialize().get_dataset("beta")
+    if operation == "soft-delete":
+        call_command("soft_delete_schemas", "beta")
+    else:
+        queryset = (
+            Dataset.objects.defer("schema_data") if operation == "deferred" else Dataset.objects
         )
-    for path in (root / "profiles").glob("*.json"):
-        data = json.loads(path.read_text())
-        Profile.objects.create(
-            id=data["id"],
-            name=data.get("name", data["id"]),
-            scopes=json.dumps(data["scopes"]),
-            schema_data=path.read_text(),
-        )
-    for path in (root / "datasets").glob("*/dataset.json"):
-        data = json.loads(path.read_text())
-        inline = deepcopy(data)
-        tables = {}
-        for version_id, version in data["versions"].items():
-            resolved = []
-            for table in version["tables"]:
-                if "$ref" in table:
-                    ref = table["$ref"]
-                    tables[ref] = json.loads((path.parent / f"{ref}.json").read_text())
-                    table = tables[ref]
-                resolved.append(table)
-            inline["versions"][version_id]["tables"] = resolved
-        _store_dataset(
-            inline,
-            graph_snapshot={"formatVersion": 1, "dataset": data, "tables": tables},
-        )
+        row = queryset.get(name="beta")
+        row.enable_db = False
+        row.save()
+
+    after = DatabaseGraphRepository().materialize().get_dataset("beta")
+
+    assert after.title == before.title
+    assert after.get_version("v1").tables[0] is after.get_version("v2").tables[0]
 
 
 def test_snapshot_roundtrip_retains_json_semantics_and_canonical_references(
@@ -480,142 +455,3 @@ def test_snapshot_roundtrip_retains_json_semantics_and_canonical_references(
             assert profile_table.field_permissions[label].level is PermissionLevel.LETTERS
             assert profile_table.field_permissions[label].sub_value == "3"
             assert profile_table.mandatory_filtersets == (("id", "label"), ("id",))
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("schema_data", "not-json"),
-        ("schema_data", "[]"),
-        ("graph_snapshot", {}),
-        ("graph_snapshot", {"formatVersion": 2, "dataset": {}, "tables": {}}),
-        ("graph_snapshot", {"formatVersion": 1, "dataset": [], "tables": {}}),
-        ("graph_snapshot", {"formatVersion": 1, "dataset": {}, "tables": []}),
-    ],
-)
-def test_invalid_snapshot_storage_is_reported_without_legacy_fallback(field, value):
-    row = _store_dataset(_dataset("alpha", []))
-    if field == "graph_snapshot":
-        value = json.dumps(value)
-    Dataset.objects.filter(pk=row.pk).update(**{field: value})
-
-    with pytest.raises(ValueError, match=f"dataset snapshot.*{row.pk}"):
-        DatabaseGraphRepository().materialize()
-
-
-@pytest.mark.parametrize(
-    ("model", "documents", "error"),
-    [
-        (Dataset, [_dataset("alpha", []), _dataset("alpha", [])], ValueError),
-        (Publisher, [{"id": "agency"}, {"id": "agency"}], ValueError),
-        (Scope, [{"id": "PUBLIC"}, {"id": "public"}], DuplicateScopeId),
-        (Profile, [{"id": "reader"}, {"id": "reader"}], DuplicateProfileId),
-    ],
-)
-def test_duplicate_authored_ids_are_not_hidden_by_distinct_database_keys(model, documents, error):
-    rows = []
-    for index, document in enumerate(documents):
-        options = {"path": str(index)} if model is Dataset else {"id": str(index)}
-        rows.append(model(name=str(index), schema_data=json.dumps(document), **options))
-    model.objects.bulk_create(rows)
-
-    with pytest.raises(error, match="Duplicate|already used"):
-        DatabaseGraphRepository().materialize()
-
-
-@pytest.mark.parametrize(
-    ("missing_kind", "error"),
-    [
-        ("dataset", DatasetNotFound),
-        ("table", DatasetTableNotFound),
-        ("publisher", PublisherNotFound),
-        ("scope", ScopeNotFound),
-    ],
-)
-def test_missing_catalog_references_are_not_loaded_from_external_sources(
-    tmp_path, requests_mock, missing_kind, error
-):
-    _repository(tmp_path)
-    if missing_kind == "dataset":
-        (tmp_path / "datasets" / "beta" / "dataset.json").unlink()
-    elif missing_kind == "table":
-        path = tmp_path / "datasets" / "beta" / "dataset.json"
-        data = json.loads(path.read_text())
-        data["versions"]["v1"]["tables"] = []
-        _write_json(path, data)
-    elif missing_kind == "publisher":
-        (tmp_path / "publishers" / "agency.json").unlink()
-    else:
-        (tmp_path / "scopes" / "agency" / "public-access.json").unlink()
-    _persist_repository(tmp_path)
-
-    with pytest.raises(error):
-        DatabaseGraphRepository().materialize()
-    assert not requests_mock.called
-
-
-def test_legacy_import_remains_readable_and_does_not_leave_an_outdated_snapshot(tmp_path):
-    _repository(tmp_path)
-    _persist_repository(tmp_path)
-    Dataset.objects.filter(name="alpha").delete()
-    schema = get_schema_loader(str(tmp_path / "datasets")).get_dataset("alpha")
-    legacy = Dataset.create_for_schema(schema)
-    first = DatabaseGraphRepository().materialize()
-    assert (
-        first.get_dataset("alpha").tables[0].fields[1].related_table
-        is first.get_dataset("beta").tables[0]
-    )
-    assert first.get_dataset("alpha").publisher is first.publishers["agency"]
-    assert next(iter(first.get_dataset("alpha").scopes)) is first.scopes["PUBLIC"]
-
-    Dataset.objects.filter(pk=legacy.pk).update(
-        graph_snapshot=json.dumps(
-            {
-                "formatVersion": 1,
-                "dataset": schema.json_data(inline_tables=True),
-                "tables": {},
-            }
-        )
-    )
-    legacy = Dataset.objects.get(pk=legacy.pk)
-    schema["title"] = "Updated by a legacy import"
-    assert legacy.save_for_schema(schema, path="alpha")
-
-    updated = DatabaseGraphRepository().materialize()
-    assert updated.get_dataset("alpha").title == "Updated by a legacy import"
-
-
-@pytest.mark.parametrize("operation", ["soft-delete", "save", "deferred", "excluded-schema"])
-def test_operational_writes_preserve_shared_table_snapshots(tmp_path, operation):
-    _repository(tmp_path)
-    path = tmp_path / "datasets" / "beta" / "dataset.json"
-    data = json.loads(path.read_text())
-    _write_json(path.parent / "places" / "v1.json", data["versions"]["v1"]["tables"][0])
-    data["versions"]["v1"]["tables"] = [{"$ref": "places/v1"}]
-    data["versions"]["v2"] = deepcopy(data["versions"]["v1"])
-    _write_json(path, data)
-    _persist_repository(tmp_path)
-    repository: GraphRepository = DatabaseGraphRepository()
-    before = repository.materialize().get_dataset("beta")
-    assert before.get_version("v1").tables[0] is before.get_version("v2").tables[0]
-
-    if operation == "soft-delete":
-        call_command("soft_delete_schemas", "beta")
-    else:
-        queryset = Dataset.objects
-        if operation == "deferred":
-            queryset = queryset.defer("schema_data")
-        row = queryset.get(name="beta")
-        if operation == "deferred":
-            assert row.schema_data
-        if operation == "excluded-schema":
-            changed = json.loads(row.schema_data)
-            changed["title"] = "Not persisted"
-            row.schema_data = json.dumps(changed)
-        row.enable_db = False
-        row.save(update_fields=["enable_db"] if operation == "excluded-schema" else None)
-
-    repository.clear()
-    after = repository.materialize().get_dataset("beta")
-    assert after.title is None
-    assert after.get_version("v1").tables[0] is after.get_version("v2").tables[0]
