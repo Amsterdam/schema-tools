@@ -1,3 +1,12 @@
+# 2026-12-14 (10.0.0-rc1)
+
+* Introduce `GraphRepository` and a fully resolved schema graph with shared object identities and explicit cache invalidation.
+* Keep graph domain objects free of I/O, legacy loaders and physical database projections.
+* Add filesystem, HTTP and database repository adapters with in-memory navigation after materialization.
+* Migrate metadata-only schema imports to full repository materialization, pre-write planning and atomic catalog updates.
+* Persist canonical graph snapshots for datasets, publishers, scopes and profiles, preserving table versions, relations, permissions and exports.
+* Refresh selected snapshots through regular imports, without legacy read fallbacks or historical data conversion.
+
 # 2026-12-09 (9.14.10)
 
 * Fix bug with reverse relations for Django models
