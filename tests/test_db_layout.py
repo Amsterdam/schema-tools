@@ -7,8 +7,10 @@ from schematools.domain.graph.objects import (
     Field,
     FieldItems,
     Graph,
+    RelationKind,
     SemVer,
     Table,
+    TableRelation,
 )
 
 
@@ -98,6 +100,67 @@ def test_nested_tables_keep_authored_origins():
     assert overridden.table("bag", "v1", "standplaatsen").name == "staged_stand"
     inherited = overridden.table("bag", "v1", "standplaatsen_gebruiksdoel")
     assert (inherited.schema, inherited.name) == ("staging", "staged_doel")
+
+
+def test_nested_table_columns_flatten_nested_objects_and_composite_relations():
+    dataset = Dataset("addresses")
+    table = Table("places", dataset=dataset)
+    key = Field("id", table=table)
+    table.identifier_fields = (key,)
+
+    nested = Field(
+        "items",
+        table=table,
+        type="array",
+        items=FieldItems(type="object"),
+    )
+    address = Field("address", table=table, type="object", parent_field=nested)
+    street = Field("street", table=table, parent_field=address)
+    address.subfields = (street,)
+
+    target = Table("codes", dataset=dataset)
+    part_a = Field("part_a", table=target)
+    part_b = Field("part_b", table=target)
+    target.fields = (part_a, part_b)
+    target.identifier_fields = (part_a, part_b)
+
+    relation = Field("code", table=table, type="object", parent_field=nested)
+    relation.relation = TableRelation(target, RelationKind.ONE_TO_ONE)
+    relation.subfields = (
+        Field("part_a", table=table, parent_field=relation),
+        Field("part_b", table=table, parent_field=relation),
+    )
+    nested.subfields = (address, relation)
+    table.fields = (key, nested)
+    dataset.versions = (DatasetVersion("v1", (table, target), dataset=dataset),)
+
+    child = plan_layout(Graph([dataset])).table("addresses", "v1", "places_items")
+
+    assert [column.name for column in child.columns] == [
+        "id",
+        "parent_id",
+        "address_street",
+        "code_id",
+        "code_part_a",
+        "code_part_b",
+    ]
+    assert child.column("address_street").origin.field is street
+    assert child.column("code_part_a").origin.field is relation.subfields[0]
+
+
+def test_distinct_authored_tables_cannot_share_a_physical_name():
+    dataset = Dataset("city")
+    tables = []
+    for table_id in ("addresses", "locations"):
+        table = Table(table_id, dataset=dataset, shortname_override="shared")
+        key = Field("id", table=table)
+        table.fields = (key,)
+        table.identifier_fields = (key,)
+        tables.append(table)
+    dataset.versions = (DatasetVersion("v1", tuple(tables), dataset=dataset),)
+
+    with pytest.raises(ValueError, match="Physical table name collision"):
+        plan_layout(Graph([dataset]))
 
 
 def test_layout_resolves_geometry_columns_for_catalog_metadata():

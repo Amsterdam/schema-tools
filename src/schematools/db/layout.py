@@ -139,6 +139,27 @@ def _column(
     )
 
 
+def _stored_columns(fields: tuple[Field, ...], *, child: bool = False) -> tuple[Column, ...]:
+    """Describe stored fields, expanding nested objects and composite relations."""
+    result = []
+    for field in fields:
+        if (
+            field.type.endswith("definitions/schema")
+            or field.nm_relation
+            or field.is_array_of_objects
+        ):
+            continue
+        if not field.is_nested_object or field.format == "json":
+            result.append(_column(field, (field.id,), child=child))
+        if (field.is_nested_object and field.format != "json") or field.is_composite_key:
+            result.extend(
+                _column(subfield, (field.id, subfield.id), field.shortname, child=child)
+                for subfield in field.subfields
+                if not subfield.is_temporal_range
+            )
+    return tuple(result)
+
+
 def _columns(table: Table) -> tuple[Column, ...]:
     """Describe stored columns, including flattened fields and any synthetic composite key."""
     result = []
@@ -152,21 +173,7 @@ def _columns(table: Table) -> tuple[Column, ...]:
                 True,
             )
         )
-    for field in table.fields:
-        if (
-            field.type.endswith("definitions/schema")
-            or field.nm_relation
-            or field.is_array_of_objects
-        ):
-            continue
-        if not field.is_nested_object or field.format == "json":
-            result.append(_column(field, (field.id,)))
-        if (field.is_nested_object and field.format != "json") or field.is_composite_key:
-            result.extend(
-                _column(subfield, (field.id, subfield.id), field.shortname)
-                for subfield in field.subfields
-                if not subfield.is_temporal_range
-            )
+    result.extend(_stored_columns(table.fields))
     return tuple(result)
 
 
@@ -190,7 +197,7 @@ def _generated(table: Table) -> list[tuple[str, str, Origin, tuple[Column, ...]]
                 parent_type,
                 Origin(table, source, (), "parent"),
             ),
-            *(_column(child, (child.id,), child=True) for child in source.subfields),
+            *_stored_columns(source.subfields, child=True),
         )
         result.append(
             (
@@ -223,6 +230,7 @@ def plan_layout(graph: Graph, deployment: Deployment | None = None) -> Layout:
     bindings = {}
     origins = {}
     physical = {}
+    physical_owners = {}
     for dataset in graph.datasets.values():
         for version in dataset.versions:
             for table in version.tables:
@@ -262,7 +270,14 @@ def plan_layout(graph: Graph, deployment: Deployment | None = None) -> Layout:
                     candidate = PhysicalTable(projection, schema, name, origin, columns)
                     if target not in physical:
                         physical[target] = candidate
+                        physical_owners[target] = (dataset.id, projection)
                     else:
+                        owner = (dataset.id, projection)
+                        if physical_owners[target] != owner:
+                            raise ValueError(
+                                f"Physical table name collision for {schema}.{name}: "
+                                f"{physical_owners[target]!r} and {owner!r}."
+                            )
                         previous = physical[target]
                         if _shape(previous) != _shape(candidate):
                             raise ValueError(

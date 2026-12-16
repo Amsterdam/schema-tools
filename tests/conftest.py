@@ -45,7 +45,7 @@ def db_url():
     """Get the DATABASE_URL, prepend test_ to it."""
     url = os.environ.get(
         "DATABASE_URL",
-        "postgresql+psycopg://dataservices:insecure@localhost:5417/dataservices",
+        "postgresql+psycopg://dataservices:insecure@localhost:5475/dataservices",
     )
 
     parts = urlparse(url)
