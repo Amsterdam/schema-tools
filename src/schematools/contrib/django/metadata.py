@@ -70,7 +70,8 @@ class DatasetMetadata:
 
     def persist(self) -> None:
         if self.existing is None:
-            dataset = Dataset.objects.bulk_create([Dataset(name=self.name, **self.values)])[0]
+            dataset = Dataset(name=self.name, **self.values)
+            dataset.save()
         else:
             dataset = self.existing
             Dataset.objects.filter(pk=dataset.pk).update(**self.values)
@@ -377,5 +378,5 @@ def import_catalog_metadata(
             if exists:
                 model.objects.filter(pk=pk).update(**values)
             else:
-                model.objects.bulk_create([model(id=pk, **values)])
+                model(id=pk, **values).save()
     command.stdout.write(f"Imported {kind}s: {len(plan)}" if plan else f"No new {kind}s imported.")
