@@ -14,8 +14,102 @@ from django.db.migrations.state import ModelState, ProjectState
 
 from schematools.contrib.django.factories import DjangoModelFactory
 from schematools.contrib.django.models import Dataset
+from schematools.contrib.django.projections import GraphModelFactory
+from schematools.db.layout import Layout
+from schematools.db.migration_planning import TableChange, TablePlan
 from schematools.exceptions import DatasetTableNotFound
 from schematools.types import DatasetTableSchema
+
+
+def execute_table_changes(command: BaseCommand, plan: TablePlan) -> None:
+    """Execute the already coordinated migration/reset phase, without replanning."""
+    for change in plan.changes:
+        for reason in change.reasons:
+            command.stdout.write(f"  {reason}")
+        if change.action == "skip":
+            continue
+        if plan.previous is None:
+            raise ValueError(f"No previous layout for {change.origins!r}.")
+        if change.action == "reset":
+            parent = next(
+                (
+                    plan.previous.table(*binding)
+                    for binding in change.before
+                    if plan.previous.origin(*binding).purpose == "authored"
+                ),
+                None,
+            )
+            if parent is None:
+                raise ValueError(f"Reset has no authored table for {change.origins!r}.")
+            for binding in change.before:
+                physical = plan.previous.table(*binding)
+                if physical is not parent:
+                    _drop_projection(physical.schema, physical.name)
+            _drop_projection(parent.schema, parent.name)
+            command.stdout.write(
+                f"Dropped table {parent.name} due to breaking changes while under development."
+            )
+        else:
+            migrate_projection(command, plan.previous, plan.incoming, change)
+
+
+def _drop_projection(schema: str, name: str) -> None:
+    connection = connections[DEFAULT_DB_ALIAS]
+    quote = connection.ops.quote_name
+    with connection.schema_editor() as editor:
+        editor.execute(f"DROP TABLE IF EXISTS {quote(schema)}.{quote(name)};")
+
+
+def migrate_projection(
+    command: BaseCommand,
+    previous: Layout,
+    incoming: Layout,
+    change: TableChange,
+) -> None:
+    """Keep Django autodetection and SQL execution behind the pure table decision."""
+    dataset_id, version, table_id = change.before[0]
+    app_label = f"{dataset_id}_{version}"
+    command.stdout.write(f"* Processing table {table_id}")
+    base = ProjectState()
+    before_factory = GraphModelFactory(previous)
+    after_factory = GraphModelFactory(incoming)
+    excluded = set(change.before)
+    for projection in previous.version(dataset_id, version):
+        binding = (dataset_id, version, projection)
+        if binding not in excluded:
+            model = before_factory.build_model(binding, managed=True, use_fk_fields=False)
+            base.add_model(PatchedModelState.from_model(model, exclude_rels=True))
+
+    def state(
+        bindings: tuple[tuple[str, str, str], ...], factory: GraphModelFactory
+    ) -> ProjectState:
+        result = base.clone()
+        for binding in bindings:
+            model = factory.build_model(
+                binding, managed=True, use_fk_fields=False, app_label=app_label
+            )
+            result.add_model(PatchedModelState.from_model(model, exclude_rels=True))
+        return result
+
+    current = state(change.before, before_factory)
+    updated = state(change.after, after_factory)
+    for layout in (previous, incoming):
+        for dataset_version in layout.dataset(dataset_id).versions:
+            label = f"{dataset_id}_{dataset_version.id}"
+            apps.all_models.pop(label, None)
+            apps.app_configs.pop(label, None)
+    apps.clear_cache()
+    if getattr(command, "verbosity", 1) >= 2:
+        command.stdout.write(f"Current state for {dataset_id}")
+        command.stdout.write(str({key: value.fields for key, value in current.models.items()}))
+        command.stdout.write(f"Updated state for {dataset_id}")
+        command.stdout.write(str({key: value.fields for key, value in updated.models.items()}))
+    migrations = get_migrations(current, updated, apps={app_label}, migration_name=app_label)
+    if not migrations:
+        command.stdout.write(f"  No changes detected for table {table_id}")
+    for app_migrations in migrations.values():
+        for migration in app_migrations:
+            current = execute_migration(command, connections[DEFAULT_DB_ALIAS], current, migration)
 
 
 def migrate(

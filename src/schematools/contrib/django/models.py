@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import TypeVar
+from typing import TYPE_CHECKING, ClassVar, TypeVar
 
 from django.conf import settings
 from django.db import models, transaction
@@ -41,6 +41,9 @@ from schematools.types import Scope as ScopeSchema
 from . import managers
 from .validators import URLPathValidator, validate_json
 
+if TYPE_CHECKING:
+    from django.db.models.options import Options
+
 logger = logging.getLogger(__name__)
 
 
@@ -48,6 +51,7 @@ class DynamicModel(models.Model):
     """Base class to tag and detect dynamically generated models."""
 
     #: Overwritten by subclasses / factory
+    _meta: ClassVar[Options]
     CREATION_COUNTER = None
     _dataset: Dataset = None  # type: ignore[assignment]
     _dataset_schema: DatasetSchema = None  # type: ignore[assignment]
