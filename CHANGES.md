@@ -1,3 +1,11 @@
+# 2026-12-21 (10.0.0-rc2)
+
+* Added pure graph comparison and breaking-change analysis.
+* Added physical-table planning for migrations, resets, skips, creations, shared origins, and conflicting targets.
+* Routed imports without view creation through the planned metadata → migration/reset → creation flow.
+* Added graph-based Django model projections and updated standalone table creation while retaining Django migration execution behavior.
+* Added regression coverage for option combinations, shared tables, conflict preflight, resets, catalog baselines, and creation behavior.
+
 # 2026-12-14 (10.0.0-rc1)
 
 * Introduce `GraphRepository` and a fully resolved schema graph with shared object identities and explicit cache invalidation.
