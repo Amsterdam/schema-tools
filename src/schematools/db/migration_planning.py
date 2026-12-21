@@ -52,6 +52,7 @@ class TablePlan:
 
 
 def _family(layout: Layout, roots: Iterable[Binding]) -> tuple[Binding, ...]:
+    """Find nested and through tables tied to each root so resets include them too."""
     result = {}
     for root in roots:
         table = layout.origin(*root).table
@@ -70,6 +71,7 @@ def _table_change(
     comparison: GraphChanges,
     options: TableOptions,
 ) -> TableChange:
+    """Choose migrate, reset or skip from the old status and options to avoid data loss."""
     origins = tuple(
         binding
         for binding, target in previous.bindings.items()
@@ -115,9 +117,10 @@ def _table_change(
 
 
 class TablePlanner:
-    """Construct all selected source plans with unique physical targets before writes."""
+    """Plan table changes and find conflicting targets before any database writes."""
 
     def __init__(self, previous: Layout | None, options: TableOptions):
+        """Track targets across imports so separate repositories can't claim the same table."""
         self.previous = previous
         self.options = options
         self._targets: dict[Target, TableChange | TableCreation] = {}
@@ -128,6 +131,7 @@ class TablePlanner:
         comparison: GraphChanges,
         deployments: Mapping[str, Deployment],
     ) -> TablePlan:
+        """Plan only selected datasets so reference schemas aren't written to the database."""
         changes = []
         if self.previous is not None:
             for physical in self.previous.tables:
@@ -167,6 +171,7 @@ class TablePlanner:
     def _claim(
         self, layout: Layout, binding: Binding, action: TableChange | TableCreation
     ) -> None:
+        """Reject conflicting actions early, but allow a table to be migrated and then created."""
         physical = layout.table(*binding)
         target = (physical.schema, physical.name)
         existing = self._targets.get(target)

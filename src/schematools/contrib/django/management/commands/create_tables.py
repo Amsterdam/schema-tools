@@ -30,6 +30,7 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        """Use the import planner so standalone creation uses the same table names and mappings."""
         skip = options.get("skip")
         graph = DatabaseGraphRepository().materialize()
         layout = plan_layout(graph)
@@ -52,7 +53,11 @@ def create_tables(
     allow_unmanaged: bool = False,
     skip: list[str] | None = None,
 ) -> None:
-    """Execute projected creations after the global migration/reset phase."""
+    """Create tables after migrations and resets to keep operations in the right order.
+
+    Skip views and models the database router or deployment settings exclude. Ignore
+    already-existing-table errors so the command can be run again safely.
+    """
     command.stdout.write("Creating tables")
     models = []
     skipped = set(skip or ())
@@ -109,9 +114,6 @@ def create_legacy_tables(
     base_app_name: str | None = None,
     skip: list[str] | None = None,
 ) -> None:  # noqa: C901
-    """Create tables for all updated datasets.
-    This is a separate function to allow easy reuse.
-    """
     errors = 0
     command.stdout.write("Creating tables")
 

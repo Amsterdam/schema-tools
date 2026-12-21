@@ -19,13 +19,14 @@ class TableComparison:
 
 @dataclass(frozen=True)
 class GraphChanges:
-    """Changed selected datasets and all their authored table comparisons."""
+    """Hold dataset changes and table comparisons so later planning has the context it needs."""
 
     datasets: frozenset[str]
     tables: Mapping[TableKey, TableComparison]
 
 
 def _relation(field: Field) -> tuple | None:
+    """Describe what a relation points to, rather than comparing Python object identities."""
     relation = field.relation
     if relation is None:
         return None
@@ -40,6 +41,7 @@ def _relation(field: Field) -> tuple | None:
 
 
 def _field_meaning(field: Field) -> tuple:
+    """Collect a field's schema details so comparisons don't depend on database layout."""
     return (
         field.id,
         field.type,
@@ -67,6 +69,7 @@ def _field_meaning(field: Field) -> tuple:
 
 
 def _table_meaning(table: Table) -> tuple:
+    """Collect a table's schema details so comparisons don't depend on physical storage."""
     temporal = table.temporal
     rla = table.rla
     return (
@@ -122,11 +125,12 @@ def _table_meaning(table: Table) -> tuple:
 
 
 def dataset_changed(previous: Dataset | None, incoming: Dataset) -> bool:
-    """Compare domain meaning, never snapshot JSON or physical database presence."""
+    """Check for schema changes regardless of snapshot formatting or current database storage."""
     if previous is None:
         return True
 
     def meaning(dataset: Dataset) -> tuple:
+        """Build a consistent representation so equivalent dataset definitions compare equally."""
         return (
             dataset.id,
             dataset.default_version,
@@ -178,6 +182,7 @@ def _breaking_fields(
     incoming: tuple[Field, ...],
     path: str = "",
 ) -> list[str]:
+    """Find removed or incompatible fields so the planner can explain risky changes."""
     errors = []
     current = {field.id: field for field in incoming}
     for field in previous:
@@ -205,6 +210,7 @@ def _breaking_items(
     incoming: FieldItems | None,
     path: str,
 ) -> list[str]:
+    """Check array item types too, so breaking changes inside arrays aren't overlooked."""
     if previous is None:
         return []
     if incoming is None:
@@ -218,7 +224,7 @@ def _breaking_items(
 
 
 def breaking_changes(previous: Table, incoming: Table) -> tuple[str, ...]:
-    """The existing identifier, requiredness and recursive field compatibility policy."""
+    """Apply the existing compatibility rules so planning can choose migration or reset."""
     errors = []
     if previous.identifier != incoming.identifier:
         errors.append(
@@ -240,7 +246,11 @@ def compare_graphs(
     incoming: Graph,
     selected: Iterable[str],
 ) -> GraphChanges:
-    """Compare selected dataset definitions, retaining unchanged tables as context."""
+    """Compare selected datasets so unrelated schemas don't become import actions.
+
+    Keep all table versions for changed datasets so planning can coordinate shared tables
+    and explain breaking changes.
+    """
     changed = frozenset(
         dataset_id
         for dataset_id in selected

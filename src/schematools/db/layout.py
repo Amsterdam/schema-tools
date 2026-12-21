@@ -70,7 +70,7 @@ class Column:
         return self.origin.field
 
     def storage_type(self, *, use_fk_fields: bool = True) -> StorageType:
-        """Resolve the existing Django creation/migration type variants."""
+        """Choose the database type so creation and migration agree on how relations are stored."""
         relation = self.relationship
         if relation is not None:
             if use_fk_fields:
@@ -156,14 +156,14 @@ class Layout:
         return self.origins[(dataset, version, projection)]
 
     def representative(self, table: PhysicalTable) -> tuple[str, str, str]:
-        """Select the existing latest-table-version deployment representative."""
+        """Choose one latest-version entry so a shared table is handled only once."""
         return max(
             (key for key, physical in self.bindings.items() if physical is table),
             key=lambda key: self.origin(*key).table.version,
         )
 
     def dataset(self, dataset: str) -> Dataset:
-        """Resolve a dataset ID to its graph object or raise LookupError if it is absent."""
+        """Find the dataset through its tables so callers needn't store duplicate references."""
         if dataset in self.datasets:
             return self.datasets[dataset]
         for (dataset_id, _, _), origin in self.origins.items():
@@ -241,6 +241,7 @@ def _columns(table: Table) -> tuple[Column, ...]:
 
 
 def _relationships(columns: tuple[Column, ...]) -> tuple[Relationship, ...]:
+    """Keep relation targets with the columns so later steps needn't reload schema files."""
     return tuple(
         Relationship(
             column.name,
@@ -258,7 +259,7 @@ def _relationships(columns: tuple[Column, ...]) -> tuple[Relationship, ...]:
 def _generated(
     table: Table,
 ) -> list[tuple[str, str, Origin, tuple[Column, ...], tuple[Relationship, ...]]]:
-    """Describe nested and through tables without synthetic graph nodes."""
+    """Describe nested and through tables so each stays linked to its source field."""
     result = []
     for source in table.fields:
         target = source.related_table
@@ -350,7 +351,7 @@ def _generated(
 
 
 def _shape(table: PhysicalTable) -> tuple:
-    """Extract column metadata for checking whether version bindings can share a table."""
+    """Compare column details so versions share a table only when their layouts match."""
     return tuple(
         (
             column.name,
@@ -374,7 +375,11 @@ def _shape(table: PhysicalTable) -> tuple:
 
 
 def plan_layout(graph: Graph, deployment: Deployment | None = None) -> Layout:
-    """Resolve catalog table/column metadata without loading or database I/O."""
+    """Build consistent table and column mappings for imports, migrations and Django models.
+
+    Keep source fields and physical names together without loading schema files or connecting
+    to the database.
+    """
     deployment = deployment or Deployment()
     bindings = {}
     origins = {}

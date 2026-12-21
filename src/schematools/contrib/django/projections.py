@@ -24,13 +24,14 @@ Binding = tuple[str, str, str]
 
 
 def _attribute(field: Field) -> str:
+    """Name nested fields after their parent too, so model attributes don't collide."""
     if field.parent_field is not None and field.parent_field.is_object:
         return to_snake_case(f"{field.parent_field.id}_{field.id}")
     return to_snake_case(field.id)
 
 
 def column_attribute(table: PhysicalTable, column: Column) -> str:
-    """Keep authored Python attributes distinct from physical shortnames."""
+    """Use stable model names so authored fields needn't match physical column names."""
     origin = column.origin
     if origin.purpose == "parent":
         return "parent"
@@ -50,13 +51,15 @@ def column_attribute(table: PhysicalTable, column: Column) -> str:
 
 
 def db_table(table: PhysicalTable) -> str:
+    """Quote names that include a schema so SQL reaches the intended table."""
     return table.name if table.schema == "public" else f'"{table.schema}"."{table.name}"'
 
 
 class GraphModelFactory:
-    """Translate the shared table projection for explicit creation and migration states."""
+    """Build Django models from one layout so creation and migrations use the same mappings."""
 
     def __init__(self, layout: Layout):
+        """Keep the layout so every model uses the same table names and identities."""
         self.layout = layout
 
     def build_model(
@@ -67,6 +70,7 @@ class GraphModelFactory:
         use_fk_fields: bool = True,
         app_label: str | None = None,
     ) -> type[DynamicModel]:
+        """Register a model so table creation and migration planning use the same fields."""
         dataset_id, version, projection = binding
         physical = self.layout.table(*binding)
         origin = self.layout.origin(*binding)
@@ -139,6 +143,7 @@ class GraphModelFactory:
     def _column_field(
         self, table: PhysicalTable, column: Column, version: str, use_fk: bool
     ) -> models.Field:
+        """Map each column to a Django field so models reflect the planned database schema."""
         source = column.field
         description = source.description if source is not None else None
         attribute = column_attribute(table, column)
@@ -190,6 +195,7 @@ class GraphModelFactory:
         version: str,
         kwargs: dict[str, Any],
     ) -> models.Field:
+        """Keep relation details in Django's state without adding constraints we don't intend."""
         target = relation.target
         target_version = (
             version

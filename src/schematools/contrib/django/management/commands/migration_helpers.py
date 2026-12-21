@@ -22,7 +22,7 @@ from schematools.types import DatasetTableSchema
 
 
 def execute_table_changes(command: BaseCommand, plan: TablePlan) -> None:
-    """Execute the already coordinated migration/reset phase, without replanning."""
+    """Run the already-checked migration/reset plan so conflicts are caught before writes."""
     for change in plan.changes:
         for reason in change.reasons:
             command.stdout.write(f"  {reason}")
@@ -66,7 +66,7 @@ def migrate_projection(
     incoming: Layout,
     change: TableChange,
 ) -> None:
-    """Keep Django autodetection and SQL execution behind the pure table decision."""
+    """Let Django run the chosen migration so its existing SQL behavior is preserved."""
     dataset_id, version, table_id = change.before[0]
     app_label = f"{dataset_id}_{version}"
     command.stdout.write(f"* Processing table {table_id}")
@@ -83,6 +83,7 @@ def migrate_projection(
     def state(
         bindings: tuple[tuple[str, str, str], ...], factory: GraphModelFactory
     ) -> ProjectState:
+        """Build model states from the graph so Django can compare old and new table shapes."""
         result = base.clone()
         for binding in bindings:
             model = factory.build_model(

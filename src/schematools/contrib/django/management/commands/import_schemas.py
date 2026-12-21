@@ -59,6 +59,7 @@ class Command(BaseCommand):
         parser.set_defaults(migrate_tables=True)
 
     def handle(self, *args, **options):
+        """Route imports without views through the graph flow, keeping the old view path intact."""
         self.verbosity = options["verbosity"]
         if options["schema"]:
             root = Path(options["schema"]).resolve()
@@ -145,11 +146,12 @@ class Command(BaseCommand):
         return [current_datasets[key] for key in list(missing_datasets) if key in current_datasets]
 
     def get_schemas_from_directories(self, schema_directories) -> dict[str, DatasetSchema]:
-        """Import all schema definitions from repository directories."""
+        """Share a loader per repository so its datasets can resolve references to one another."""
         schemas = {}
         shared_loaders = {}
 
         def _get_shared_loader(path):
+            """Reuse the root loader so related schema files share the same reference cache."""
             # Make sure all datasets that share the same root also share the same loader,
             # so relations between the separate files can be resolved.
             if (loader := shared_loaders.get(path)) is None:

@@ -151,6 +151,7 @@ def _prepare_dataset(
     snapshot: dict[str, Any],
     existing: Dataset | None,
 ) -> DatasetMetadata:
+    """Prepare catalog values from the selected dataset so they match its source snapshot."""
     dataset = graph.get_dataset(dataset_id)
     if existing is not None:
         _check_snapshot_identity(existing.graph_snapshot, dataset_id, "dataset")
@@ -197,6 +198,7 @@ def _read_sidecar(location: Path | URL) -> str | None:
 
 
 def _select_sources(options: Mapping[str, Any]) -> dict[str, tuple[JsonGraphRepository, str]]:
+    """Choose local or remote sources so both use the same graph import path."""
     schema_directory = options["schema"]
     if not schema_directory:
         schema_url = str(options["schema_url"])
@@ -214,6 +216,7 @@ def _select_sources(options: Mapping[str, Any]) -> dict[str, tuple[JsonGraphRepo
 
 
 def import_graph(command: BaseCommand, options: Mapping[str, Any]) -> None:
+    """Check every selected change first so conflicts can't leave a partial import."""
     from schematools.contrib.django.management.commands.create_tables import create_tables
     from schematools.contrib.django.management.commands.migration_helpers import (
         execute_table_changes,
