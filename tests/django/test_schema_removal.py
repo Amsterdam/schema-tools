@@ -11,6 +11,7 @@ from django.db.utils import ProgrammingError
 from django.utils import timezone
 
 from schematools.contrib.django import models
+from schematools.contrib.django.db import create_tables
 from schematools.contrib.django.factories import DjangoModelFactory
 from schematools.contrib.django.management.commands import (
     delete_expired_schemas,
@@ -19,20 +20,21 @@ from schematools.contrib.django.management.commands import (
 
 
 @pytest.mark.django_db
-def test_soft_delete_schema_and_tables(here, capsys):
+def test_soft_delete_schema_and_tables(
+    afvalwegingen_dataset,
+    parkeervakken_dataset,
+    verblijfsobjecten_dataset,
+    gebieden_dataset,
+    capsys,
+):
     """Prove that dataset schema gets imported correctly"""
-    afval_json_path = here / "files/datasets/afvalwegingen.json"
-    parkeervakken_json_path = here / "files/datasets/parkeervakken.json"
-    verblijfsobjecten_json_path = here / "files/datasets/verblijfsobjecten.json"
-    gebieden_json_path = here / "files/datasets/gebieden.json"
-    args = [
-        afval_json_path,
-        parkeervakken_json_path,
-        verblijfsobjecten_json_path,
-        gebieden_json_path,
-    ]
-
-    call_command("import_schemas", *args, create_tables=True)
+    for dataset in (
+        gebieden_dataset,
+        verblijfsobjecten_dataset,
+        afvalwegingen_dataset,
+        parkeervakken_dataset,
+    ):
+        create_tables(dataset)
     assert models.Dataset.objects.count() == 4
     assert models.DatasetVersion.objects.count() == 4
     assert models.DatasetTable.objects.count() == 13
@@ -72,16 +74,10 @@ def test_soft_delete_schema_and_tables(here, capsys):
 
 
 @pytest.mark.django_db
-def test_hard_delete_schema_and_tables(here, capsys):
+def test_hard_delete_schema_and_tables(verblijfsobjecten_dataset, gebieden_dataset, capsys):
     """Prove that dataset schema gets imported correctly"""
-    verblijfsobjecten_json_path = here / "files/datasets/verblijfsobjecten.json"
-    gebieden_json_path = here / "files/datasets/gebieden.json"
-    args = [
-        verblijfsobjecten_json_path,
-        gebieden_json_path,
-    ]
-
-    call_command("import_schemas", *args, create_tables=True)
+    create_tables(gebieden_dataset)
+    create_tables(verblijfsobjecten_dataset)
     assert models.Dataset.objects.count() == 2
     assert models.DatasetVersion.objects.count() == 2
     assert models.DatasetTable.objects.count() == 7
@@ -125,17 +121,12 @@ def test_hard_delete_schema_and_tables(here, capsys):
     assert "Deleted datasets verblijfsobjecten" in captured.out
     assert "verblijfsobjecten_verblijfsobjecten_v1" in captured.out
 
-@pytest.mark.django_db
-def test_delete_date_overwrite(here, capsys):
-    """Prove that existing delete dates are not overwritten by soft_delete_schemas command"""
-    verblijfsobjecten_json_path = here / "files/datasets/verblijfsobjecten.json"
-    gebieden_json_path = here / "files/datasets/gebieden.json"
-    args = [
-        verblijfsobjecten_json_path,
-        gebieden_json_path,
-    ]
 
-    call_command("import_schemas", *args, create_tables=True)
+@pytest.mark.django_db
+def test_delete_date_overwrite(verblijfsobjecten_dataset, gebieden_dataset, capsys):
+    """Prove that existing delete dates are not overwritten by soft_delete_schemas command"""
+    create_tables(gebieden_dataset)
+    create_tables(verblijfsobjecten_dataset)
     assert models.Dataset.objects.count() == 2
     assert models.DatasetVersion.objects.count() == 2
     assert models.DatasetTable.objects.count() == 7
@@ -155,14 +146,10 @@ def test_delete_date_overwrite(here, capsys):
     assert "Added delete date to dataset verblijfsobjecten" in captured.out
 
     # Store the original delete dates
-    dataset_delete_dates = {
-        ds.name: ds.delete_date
-        for ds in models.Dataset.objects.all()
-    }
+    dataset_delete_dates = {ds.name: ds.delete_date for ds in models.Dataset.objects.all()}
 
     table_delete_dates = {
-        table.db_table: table.delete_date
-        for table in models.DatasetTable.objects.all()
+        table.db_table: table.delete_date for table in models.DatasetTable.objects.all()
     }
 
     call_command("soft_delete_schemas", "verblijfsobjecten", "gebieden")

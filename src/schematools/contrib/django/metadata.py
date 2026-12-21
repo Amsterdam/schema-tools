@@ -1,4 +1,4 @@
-"""Prepare catalog projections before executing metadata-only imports."""
+"""Prepare graph imports completely before executing catalog and table writes."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse
 
 import requests
 from django.conf import settings
@@ -28,10 +27,15 @@ from schematools.contrib.django.models import (
 )
 from schematools.db.catalog import project_graph
 from schematools.db.layout import Layout, PhysicalTable, plan_layout
-from schematools.domain.graph import JsonGraphRepository
+from schematools.db.migration_planning import (
+    Deployment,
+    TableOptions,
+    TablePlanner,
+)
+from schematools.domain.graph import DatabaseGraphRepository, JsonGraphRepository
+from schematools.domain.graph.changes import compare_graphs
 from schematools.domain.graph.objects import Graph
 from schematools.domain.graph.repositories import DatasetSource
-from schematools.loaders import FileSystemSchemaLoader
 from schematools.naming import to_snake_case
 
 logger = logging.getLogger(__name__)
@@ -155,7 +159,9 @@ def _prepare_dataset(
     for version in dataset.versions:
         physical = layout.version(dataset_id, version.id)
         tables.update(
-            (table.name, _table_metadata(table, dataset_id)) for table in physical.values()
+            (table.name, _table_metadata(table, dataset_id))
+            for table in physical.values()
+            if table.origin.purpose != "through"
         )
         versions[version.id] = (
             DatasetVersion.Status[version.status.value.upper()],
@@ -191,58 +197,53 @@ def _read_sidecar(location: Path | URL) -> str | None:
 
 
 def _select_sources(options: Mapping[str, Any]) -> dict[str, tuple[JsonGraphRepository, str]]:
-    schema_files = options["schema"]
-    if not schema_files:
+    schema_directory = options["schema"]
+    if not schema_directory:
         schema_url = str(options["schema_url"])
-        if urlparse(schema_url).scheme in {"http", "https"}:
-            repository = JsonGraphRepository(schema_url)
-            return {
-                dataset_id: (repository, dataset_id)
-                for dataset_id in repository.materialize().datasets
-            }
-        directory = Path(schema_url).resolve()
-        directory.stat()
-        if not directory.is_dir():
-            raise ValueError(f"Expected a schema directory, got {directory!s}.")
-        schema_files = [directory]
+        repository = JsonGraphRepository(schema_url)
+        return {
+            dataset_id: (repository, dataset_id)
+            for dataset_id in repository.materialize().datasets
+        }
 
-    sources: dict[Path, list[Path]] = {}
-    selections = []
-    for filename in schema_files:
-        file = Path(filename).resolve()
-        root = FileSystemSchemaLoader.get_root(file)
-        sources.setdefault(root, [])
-        if not file.is_dir():
-            sources[root].append(file)
-        selections.append((root, file))
-    repositories = {
-        root: JsonGraphRepository(root, dataset_files=files) for root, files in sources.items()
+    root = Path(schema_directory).resolve()
+    repository = JsonGraphRepository(root)
+    return {
+        dataset_id: (repository, dataset_id) for dataset_id in repository.dataset_sources()
     }
-    selected = {}
-    for root, file in selections:
-        repository = repositories[root]
-        dataset_sources = repository.dataset_sources()
-        for dataset_id, source in dataset_sources.items():
-            location = source.location
-            if not isinstance(location, Path):
-                raise TypeError("Expected filesystem dataset locations.")
-            if (file.is_dir() and location.is_relative_to(file)) or location == file:
-                key = dataset_id if file.is_dir() else source.path
-                selected[key] = (repository, dataset_id)
-    return selected
 
 
-def import_metadata(command: BaseCommand, options: Mapping[str, Any]) -> None:
+def import_graph(command: BaseCommand, options: Mapping[str, Any]) -> None:
+    from schematools.contrib.django.management.commands.create_tables import create_tables
+    from schematools.contrib.django.management.commands.migration_helpers import (
+        execute_table_changes,
+    )
+
     selected = _select_sources(options)
     current = {row.name: row for row in Dataset.objects.all()}
+    table_options = TableOptions(
+        migrate=bool(options["migrate_tables"]),
+        create=bool(options["create_tables"]),
+        table_id=options.get("table_id"),
+    )
+    previous_graph = (
+        DatabaseGraphRepository().materialize()
+        if selected and current and (table_options.migrate or table_options.create)
+        else None
+    )
+    previous = plan_layout(previous_graph) if previous_graph is not None else None
+    graphs = {}
     layouts = {}
     catalogs = {}
     plan = []
-    for repository, dataset_id in selected.values():
+    selections = {}
+    for repository, dataset_id in dict.fromkeys(selected.values()):
         graph = repository.materialize()
         if repository not in layouts:
+            graphs[repository] = graph
             layouts[repository] = plan_layout(graph)
             catalogs[repository] = project_graph(graph)
+        selections.setdefault(repository, set()).add(dataset_id)
         plan.append(
             _prepare_dataset(
                 graph,
@@ -253,6 +254,25 @@ def import_metadata(command: BaseCommand, options: Mapping[str, Any]) -> None:
                 current.get(to_snake_case(dataset_id)),
             )
         )
+    names = [prepared.name for prepared in plan]
+    if len(set(names)) != len(names):
+        raise ValueError(f"Conflicting selected dataset identities: {names!r}.")
+    planner = TablePlanner(previous, table_options)
+    table_plans = [
+        planner.plan(
+            layouts[repository],
+            compare_graphs(previous_graph, graphs[repository], dataset_ids),
+            {
+                dataset_id: Deployment(
+                    enable_db=current[to_snake_case(dataset_id)].enable_db
+                    if to_snake_case(dataset_id) in current
+                    else True
+                )
+                for dataset_id in dataset_ids
+            },
+        )
+        for repository, dataset_ids in selections.items()
+    ]
 
     with transaction.atomic():
         if selected and current:
@@ -273,6 +293,10 @@ def import_metadata(command: BaseCommand, options: Mapping[str, Any]) -> None:
             )
         if not plan:
             command.stdout.write("No new datasets imported")
+        for table_plan in table_plans:
+            execute_table_changes(command, table_plan)
+        if table_options.create:
+            create_tables(command, table_plans, allow_unmanaged=True)
 
 
 def _index_catalog_rows(

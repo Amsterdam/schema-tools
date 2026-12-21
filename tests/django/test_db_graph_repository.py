@@ -359,8 +359,7 @@ def test_snapshot_roundtrip_retains_json_semantics_and_canonical_references(
     Dataset.objects.update(path=Concat("path", Value("/previous")))
     call_command(
         "import_schemas",
-        "--schema-url",
-        str(tmp_path),
+        tmp_path,
         "--no-migrate-tables",
         "--no-create-tables",
     )

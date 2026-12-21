@@ -44,7 +44,6 @@
               "identificatie",
               "volgnummer"
             ],
-            "display": "id",
             "properties": {
               "schema": {
                 "$ref": "https://schemas.data.amsterdam.nl/schema@v3.1.0#/definitions/schema"
@@ -147,7 +146,6 @@
               "identificatie",
               "volgnummer"
             ],
-            "display": "id",
             "properties": {
               "schema": {
                 "$ref": "https://schemas.data.amsterdam.nl/schema@v3.1.0#/definitions/schema"
@@ -245,7 +243,6 @@
               "identificatie",
               "volgnummer"
             ],
-            "display": "id",
             "properties": {
               "schema": {
                 "$ref": "https://schemas.data.amsterdam.nl/schema@v3.1.0#/definitions/schema"
@@ -351,7 +348,6 @@
               "identificatie",
               "volgnummer"
             ],
-            "display": "id",
             "properties": {
               "schema": {
                 "$ref": "https://schemas.data.amsterdam.nl/schema@v3.1.0#/definitions/schema"
@@ -437,7 +433,6 @@
               "identificatie",
               "volgnummer"
             ],
-            "display": "id",
             "properties": {
               "schema": {
                 "$ref": "https://schemas.data.amsterdam.nl/schema@v3.1.0#/definitions/schema"

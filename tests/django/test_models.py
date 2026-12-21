@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import pytest
 from django.contrib.gis.db import models
-from django.core.management import call_command
 from django.db import IntegrityError, connection
 from django.db.models.base import ModelBase
 from django.db.models.fields import DateTimeField
 
+from schematools.contrib.django.db import create_tables
 from schematools.contrib.django.factories import DjangoModelFactory
 from schematools.contrib.django.models import (
     Dataset,
@@ -103,13 +103,9 @@ class TestDjangoModelFactory:
         assert isinstance(nm_ref, models.ManyToManyField)
 
     @pytest.mark.django_db
-    def test_model_factory_pk_with_relation(self, here, aardgasverbruik_dataset):
+    def test_model_factory_pk_with_relation(self, aardgasverbruik_dataset):
         """Prove that primary keys with relations are supported."""
-        call_command(
-            "import_schemas",
-            here / "files/datasets/aardgasverbruik.json",
-            create_tables=True,
-        )
+        create_tables(aardgasverbruik_dataset)
         factory = DjangoModelFactory(aardgasverbruik_dataset)
         MraLiander, PostcodeRangeModel, _ = factory.build_models()
         pk_field = PostcodeRangeModel._meta.pk
@@ -322,14 +318,8 @@ class TestDjangoModelFactory:
         assert isinstance(begin_geldigheid_field, DateTimeField)
 
     @pytest.mark.django_db
-    def test_non_composite_string_identifiers_use_slash_constraints(
-        self, parkeervakken_dataset, here
-    ):
-        call_command(
-            "import_schemas",
-            here / "files/datasets/parkeervakken.json",
-            create_tables=True,
-        )
+    def test_non_composite_string_identifiers_use_slash_constraints(self, parkeervakken_dataset):
+        create_tables(parkeervakken_dataset)
         factory = DjangoModelFactory(parkeervakken_dataset)
         model_dict = {cls._meta.model_name: cls for cls in factory.build_models()}
 
