@@ -9,6 +9,7 @@ from schematools.domain.graph.objects import (
     DatasetVersion,
     Export,
     Field,
+    FieldItems,
     Graph,
     Permission,
     PermissionLevel,
@@ -630,7 +631,7 @@ def test_resolved_temporal_relation_and_reverse_navigation(domain_dataset):
 
 def test_nested_and_through_table_projections_are_not_domain_nodes(domain_dataset):
     table = domain_dataset.tables[0]
-    nested_field = Field("items", table=table, type="array", item_type="object")
+    nested_field = Field("items", table=table, type="array", items=FieldItems(type="object"))
     relation = TableRelation(table, RelationKind.MANY_TO_MANY)
     related_field = Field("links", table=table, relation=relation)
     table.fields += (nested_field, related_field)
@@ -848,7 +849,7 @@ def test_domain_surface_does_not_expose_serialization(cls):
 )
 def test_field_structure_classification(domain_dataset, field_type, item_type, expected):
     table = domain_dataset.tables[0]
-    field = Field("value", table=table, type=field_type, item_type=item_type)
+    field = Field("value", table=table, type=field_type, items=FieldItems(type=item_type))
     child = Field("label", table=table, parent_field=field, type="string", required=True)
     field.subfields = (child,)
     assert (field.is_array, field.is_array_of_objects, field.is_nested_object) == expected
