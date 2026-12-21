@@ -213,3 +213,50 @@ def test_version_bindings_preserve_origins_for_shared_storage():
     tables[1].fields[0].type = "integer"
     with pytest.raises(ValueError, match="Conflicting layouts"):
         plan_layout(Graph([dataset]))
+
+
+def test_through_layout_keeps_composite_origins_types_and_creation_constraints():
+    dataset = Dataset("bag")
+    table = Table("objects", dataset=dataset, shortname_override="obj")
+    code = Field("code", table=table, shortname_override="c")
+    revision = Field("revision", table=table, type="integer")
+    links = Field(
+        "links",
+        table=table,
+        type="array",
+        items=FieldItems(type="object"),
+        relation=TableRelation(table, RelationKind.MANY_TO_MANY),
+    )
+    links.subfields = (
+        Field("code", table=table, parent_field=links),
+        Field("revision", table=table, parent_field=links, type="integer"),
+    )
+    table.fields = (code, revision, links)
+    table.identifier_fields = (code, revision)
+    dataset.versions = (
+        DatasetVersion("v1", (table,), dataset=dataset),
+        DatasetVersion("v2", (table,), dataset=dataset),
+    )
+
+    layout = plan_layout(Graph([dataset]))
+    through = layout.table("bag", "v1", "objects_links")
+
+    assert through is layout.table("bag", "v2", "objects_links")
+    assert through.origin.table is table and through.origin.field is links
+    assert [column.name for column in through.columns] == [
+        "id",
+        "obj_id",
+        "obj_code",
+        "obj_revision",
+        "links_id",
+        "links_code",
+        "links_revision",
+    ]
+    assert through.column("obj_id").storage_type().kind == "string"
+    assert through.column("obj_id").storage_type(use_fk_fields=False).kind == "string"
+    assert through.column("links_revision").storage_type().kind == "integer"
+    parent = layout.table("bag", "v1", "objects")
+    assert [constraint.name for constraint in parent.constraints] == [
+        "bag_v1_obj_v1_id_not_contains_slash",
+        "bag_v2_obj_v1_id_not_contains_slash",
+    ]
