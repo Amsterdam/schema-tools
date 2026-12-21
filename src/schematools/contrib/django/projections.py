@@ -126,9 +126,7 @@ class GraphModelFactory:
                         if key[0] == dataset_id and target is physical
                     ],
                     "_display_field": (
-                        _attribute(table.display_field)
-                        if table.display_field
-                        else None
+                        _attribute(table.display_field) if table.display_field else None
                     ),
                     "_is_temporal": origin.purpose == "authored" and table.is_temporal,
                     "CREATION_COUNTER": factories.MODEL_CREATION_COUNTER,
@@ -172,8 +170,7 @@ class GraphModelFactory:
                 item_cls = JSON_TYPE_TO_DJANGO[item_type]
             except KeyError as exc:
                 raise RuntimeError(
-                    f"Unsupported array item type {item_type!r} for "
-                    f"{table.name}.{column.name}."
+                    f"Unsupported array item type {item_type!r} for {table.name}.{column.name}."
                 ) from exc
             kwargs["base_field"] = item_cls()
         if issubclass(cls, models.GeometryField):

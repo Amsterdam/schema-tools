@@ -227,9 +227,7 @@ def test_version_bindings_preserve_origins_for_shared_storage():
         ),
     ],
 )
-def test_shared_array_layout_compares_effective_item_types(
-    first_items, second_items, conflicts
-):
+def test_shared_array_layout_compares_effective_item_types(first_items, second_items, conflicts):
     dataset = Dataset("city")
     tables = []
     for items in (first_items, second_items):
