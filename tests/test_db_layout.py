@@ -263,7 +263,7 @@ def test_through_layout_keeps_composite_origins_types_and_creation_constraints()
         relation=TableRelation(table, RelationKind.MANY_TO_MANY),
     )
     links.subfields = (
-        Field("code", table=table, parent_field=links),
+        Field("code", table=table, parent_field=links, shortname_override="c"),
         Field("revision", table=table, parent_field=links, type="integer"),
     )
     table.fields = (code, revision, links)
@@ -284,7 +284,7 @@ def test_through_layout_keeps_composite_origins_types_and_creation_constraints()
         "obj_code",
         "obj_revision",
         "links_id",
-        "links_code",
+        "links_c",
         "links_revision",
     ]
     assert through.column("obj_id").storage_type().kind == "string"

@@ -68,6 +68,41 @@ class TestCreateViews:
             )
             assert cursor.fetchone() == ("write_alpha",)
 
+    def test_import_updates_view_schema_through_view_plan(self, view_repository) -> None:
+        call_command(
+            "import_schemas",
+            view_repository,
+            create_tables=True,
+            create_views=True,
+        )
+        with connection.cursor() as cursor:
+            cursor.execute("INSERT INTO beta_places_v1 (id) VALUES ('source')")
+
+        dataset_path = view_repository / "datasets" / "alpha" / "dataset.json"
+        dataset = json.loads(dataset_path.read_text())
+        view = next(
+            table
+            for table in dataset["versions"]["v1"]["tables"]
+            if table["id"] == "summary"
+        )
+        view["schema"]["properties"]["label"] = {"type": "string"}
+        _write_json(dataset_path, dataset)
+        (dataset_path.parent / "dataset.sql").write_text(
+            "CREATE OR REPLACE VIEW alpha_summary_v1 AS "
+            "SELECT id, 'summary'::text AS label FROM beta_places_v1;"
+        )
+
+        call_command(
+            "import_schemas",
+            view_repository,
+            create_tables=True,
+            create_views=True,
+        )
+
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT id, label FROM alpha_summary_v1")
+            assert cursor.fetchall() == [("source", "summary")]
+
     @pytest.mark.parametrize(
         ("migrate_tables", "create_tables"),
         [(False, False), (False, True), (True, False), (True, True)],
