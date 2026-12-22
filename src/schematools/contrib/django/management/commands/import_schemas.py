@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterable
 from pathlib import Path
+from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.management import BaseCommand, call_command
@@ -14,13 +15,13 @@ from schematools.contrib.django.management.commands.migration_helpers import (
     drop_table,
     migrate,
 )
-from schematools.contrib.django.metadata import import_metadata
+from schematools.contrib.django.metadata import import_graph
 from schematools.contrib.django.models import Dataset
 from schematools.exceptions import DatasetTableNotFound
 from schematools.loaders import FileSystemSchemaLoader, get_schema_loader
 from schematools.types import DatasetSchema, DatasetTableSchema
 
-from .create_tables import create_tables
+from .create_tables import create_legacy_tables
 from .create_views import create_views
 
 
@@ -28,12 +29,16 @@ class Command(BaseCommand):
     help = """Import Amsterdam schema files.
 
     import_schemas imports all schemas from $SCHEMA_URL,
-    unless schema files/URLs are given as positional arguments.
+    unless a local schema repository directory is given as a positional argument.
     """
     requires_system_checks = []
 
     def add_arguments(self, parser):
-        parser.add_argument("schema", nargs="*", help="Local schema files to import")
+        parser.add_argument(
+            "schema",
+            nargs="?",
+            help="Local schema repository directory containing a datasets directory",
+        )
         parser.add_argument(
             "--schema-url",
             default=settings.SCHEMA_URL,
@@ -54,16 +59,30 @@ class Command(BaseCommand):
         parser.set_defaults(migrate_tables=True)
 
     def handle(self, *args, **options):
+        """Route imports without views through the graph flow, keeping the old view path intact."""
         self.verbosity = options["verbosity"]
-        if not any(options[flag] for flag in ("migrate_tables", "create_tables", "create_views")):
-            import_metadata(self, options)
+        if options["schema"]:
+            root = Path(options["schema"]).resolve()
+            if not root.is_dir() or not (root / "datasets").is_dir():
+                raise ValueError(
+                    "Expected a schema repository directory containing a datasets directory, "
+                    f"got {root!s}."
+                )
+            options["schema"] = root
+        elif urlparse(str(options["schema_url"])).scheme not in {"http", "https"}:
+            raise ValueError(
+                "--schema-url must be an HTTP(S) URL; use the positional schema argument "
+                "for local repositories."
+            )
+        if not options["create_views"]:
+            import_graph(self, options)
             return
         self.schema_dependencies = deque()
         all_datasets = Dataset.objects.all()
         current_datasets = {Dataset.name_from_schema(ds.schema): ds for ds in all_datasets}
 
         if options["schema"]:
-            schemas = self.get_schemas_from_files(options["schema"])
+            schemas = self.get_schemas_from_directories([options["schema"]])
         else:
             schemas = self.get_schemas_from_url(options["schema_url"])
 
@@ -107,7 +126,7 @@ class Command(BaseCommand):
             # Reasons for not creating tables directly are to manually configure the
             # "Datasets" model flags first. E.g. disable "enable_db".
             if options["create_tables"]:
-                create_tables(self, updated_datasets, allow_unmanaged=True)
+                create_legacy_tables(self, updated_datasets, allow_unmanaged=True)
 
             if options["create_views"]:
                 create_views(self, updated_datasets)
@@ -126,12 +145,13 @@ class Command(BaseCommand):
 
         return [current_datasets[key] for key in list(missing_datasets) if key in current_datasets]
 
-    def get_schemas_from_files(self, schema_files) -> dict[str, DatasetSchema]:
-        """Import all schema definitions from the given files."""
+    def get_schemas_from_directories(self, schema_directories) -> dict[str, DatasetSchema]:
+        """Share a loader per repository so its datasets can resolve references to one another."""
         schemas = {}
         shared_loaders = {}
 
         def _get_shared_loader(path):
+            """Reuse the root loader so related schema files share the same reference cache."""
             # Make sure all datasets that share the same root also share the same loader,
             # so relations between the separate files can be resolved.
             if (loader := shared_loaders.get(path)) is None:
@@ -140,27 +160,10 @@ class Command(BaseCommand):
                 )
             return loader
 
-        for filename in schema_files:
-            self.stdout.write(f"Loading schemas from {filename}")
-            file = Path(filename).resolve()
-            if file.is_dir():
-                # As intended, read all datasets
-                # The folder might be a sub path in the repository,
-                # in which case only a few datasets will be imported.
-                schemas.update(_get_shared_loader(file).get_all_datasets())
-            else:
-                # Previous logic also allowed selecting a single file by name.
-                # This still needs to resolve the root to resolve relations,
-                # and to make sure the 'path' is correctly calculated.
-                root = FileSystemSchemaLoader.get_root(file)
-                dataset = _get_shared_loader(root).get_dataset_from_file(file)
-                # Random files may not follow the folder/dataset.json convention,
-                # calculate the path here instead of using loader.get_dataset_path().
-                path = file.parent.relative_to(root)
-                if str(path) == ".":
-                    path = dataset.id  # workaround for unit tests
-
-                schemas.update({path: dataset})
+        for directory in schema_directories:
+            self.stdout.write(f"Loading schemas from {directory}")
+            root = Path(directory).resolve()
+            schemas.update(_get_shared_loader(root).get_all_datasets())
         return schemas
 
     def get_schemas_from_url(self, schema_url) -> dict[str, DatasetSchema]:

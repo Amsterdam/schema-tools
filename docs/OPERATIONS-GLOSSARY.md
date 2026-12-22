@@ -14,6 +14,11 @@ The stored descriptions of **[Datasets](DOMAIN-GLOSSARY.md#definitions)**,
 **[Dataset](DOMAIN-GLOSSARY.md#definitions)** records or prove that their database
 storage exists.
 
+**Catalog snapshot**:
+A stored representation of a catalog record's source schema. A dataset snapshot
+is the baseline for comparing **Schema imports**; it does not prove that the
+corresponding **Database tables** exist.
+
 **Schema import**:
 The addition or update of **[Schema definitions](DOMAIN-GLOSSARY.md#definitions)**
 in the **Catalog**. Importing definitions is distinct from loading data or creating
@@ -82,6 +87,11 @@ recreating the whole table.
 **Table reset**:
 Dropping and recreating a **Database table** for a changed definition, discarding
 its previous data. Unlike **Truncation**, it replaces the table structure too.
+
+**Database deployment setting**:
+A setting on a **[Dataset](DOMAIN-GLOSSARY.md#definitions)** that controls whether
+its **Database tables** are eligible for **Table creation**. It does not determine
+migration eligibility or prove that storage exists.
 
 ### Data management
 

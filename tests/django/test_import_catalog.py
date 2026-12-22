@@ -78,7 +78,7 @@ def test_all_catalog_commands_roundtrip_without_legacy_documents(tmp_path):
 
     for kind in ("publisher", "scope"):
         call_command(f"import_{kind}s", schema_url=tmp_path)
-    call_command("import_schemas", schema_url=tmp_path, migrate_tables=False, create_tables=False)
+    call_command("import_schemas", tmp_path, migrate_tables=False, create_tables=False)
     call_command("import_profiles", schema_url=tmp_path)
 
     assert project_graph(DatabaseGraphRepository().materialize()) == expected
@@ -98,7 +98,7 @@ def test_imports_replace_unreleased_snapshots_from_source(tmp_path, capsys, stor
         for kind in ("publisher", "scope"):
             call_command(f"import_{kind}s", schema_url=tmp_path)
         call_command(
-            "import_schemas", schema_url=tmp_path, migrate_tables=False, create_tables=False
+            "import_schemas", tmp_path, migrate_tables=False, create_tables=False
         )
         call_command("import_profiles", schema_url=tmp_path)
 
@@ -108,7 +108,7 @@ def test_imports_replace_unreleased_snapshots_from_source(tmp_path, capsys, stor
 
     call_command(
         "import_schemas",
-        tmp_path / "datasets" / "alpha",
+        tmp_path,
         migrate_tables=False,
         create_tables=False,
     )
@@ -116,7 +116,9 @@ def test_imports_replace_unreleased_snapshots_from_source(tmp_path, capsys, stor
     assert (
         json.loads(Dataset.objects.get(name="alpha").graph_snapshot) == expected.datasets["alpha"]
     )
-    assert Dataset.objects.get(name="beta").graph_snapshot == stored
+    assert (
+        json.loads(Dataset.objects.get(name="beta").graph_snapshot) == expected.datasets["beta"]
+    )
     assert Publisher.objects.get().graph_snapshot == stored
     assert Profile.objects.filter(graph_snapshot=stored).count() == 2
     import_all()

@@ -4,6 +4,7 @@ import pytest
 from django.core.management import call_command
 from django.db import connection
 
+from schematools.contrib.django.db import create_tables
 from schematools.contrib.django.management.commands.create_views import (
     _clean_sql,
     _create_role_if_not_exists,
@@ -53,7 +54,7 @@ class TestCreateViews:
         aardgasverbruik_dataset.save()
         aardgasverbruik_dataset.refresh_from_db()
         # First create tables.
-        call_command("create_tables")
+        create_tables(aardgasverbruik_dataset)
 
         # Create a materialized view with multiple statements. Should not fail.
         call_command("create_views")

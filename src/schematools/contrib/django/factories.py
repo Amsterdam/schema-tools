@@ -32,7 +32,7 @@ M = TypeVar("M", bound=DynamicModel)
 MODEL_CREATION_COUNTER = 1
 MODEL_MOCKER_CREATION_COUNTER = 1
 
-JSON_TYPE_TO_DJANGO = {
+JSON_TYPE_TO_DJANGO: dict[str, type[models.Field]] = {
     "string": models.CharField,
     "integer": models.BigIntegerField,
     "integer/autoincrement": models.AutoField,

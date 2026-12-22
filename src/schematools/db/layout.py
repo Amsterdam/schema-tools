@@ -1,7 +1,7 @@
-"""Pure PostgreSQL metadata layout for catalog imports.
+"""Pure PostgreSQL layout for catalog and Django table projections.
 
-Authored and nested table descriptions retain canonical graph origins and
-version bindings. Record mapping and framework declarations are separate work.
+Authored and generated tables retain canonical graph origins and version bindings.
+Record mapping and framework declarations are separate work.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 
-from schematools import MAX_TABLE_NAME_LENGTH
+from schematools import MAX_TABLE_NAME_LENGTH, SRID_3D
 from schematools.domain.graph.objects import Dataset, Field, Graph, Table
 from schematools.naming import to_snake_case
 
@@ -32,6 +32,29 @@ class Origin:
 
 
 @dataclass(frozen=True)
+class StorageType:
+    kind: str
+    srid: int | None = None
+    dimension: int = 2
+
+
+@dataclass(frozen=True)
+class Relationship:
+    column: str
+    target: Table
+    target_fields: tuple[Field, ...]
+    loose: bool = False
+    side: str | None = None
+
+
+@dataclass(frozen=True)
+class Constraint:
+    name: str
+    column: str
+    binding: tuple[str, str, str]
+
+
+@dataclass(frozen=True)
 class Column:
     name: str
     type: str
@@ -39,11 +62,47 @@ class Column:
     required: bool = False
     primary: bool = False
     origins: tuple[Origin, ...] = ()
+    relationship: Relationship | None = None
 
     @property
     def field(self) -> Field | None:
         """Return the authored field behind this column, if one exists."""
         return self.origin.field
+
+    @property
+    def array_item_type(self) -> str:
+        """Resolve the effective array item type, matching Django's string fallback."""
+        source = self.field
+        items = source.items if source is not None else None
+        item_type = (items.format or items.type) if items is not None else None
+        return item_type or "string"
+
+    def storage_type(self, *, use_fk_fields: bool = True) -> StorageType:
+        """Choose the database type so creation and migration agree on how relations are stored."""
+        relation = self.relationship
+        if relation is not None:
+            if use_fk_fields:
+                if relation.target.has_composite_key and not relation.loose:
+                    return StorageType("string")
+                key = relation.target_fields[0]
+                return _column(key, (key.id,)).storage_type(use_fk_fields=False)
+            if self.type == "object":
+                key = relation.target.identifier_fields[0]
+                return _column(key, (key.id,)).storage_type(use_fk_fields=False)
+        source = self.field
+        if source is not None and self.origin.purpose not in {
+            "row-key",
+            "parent",
+            "through-source",
+            "through-target",
+        }:
+            if source.is_geo:
+                return StorageType(source.type, source.srid, 3 if source.srid in SRID_3D else 2)
+            if source.format is not None:
+                return StorageType(source.format)
+        if self.type.endswith("/definitions/id"):
+            return StorageType("/definitions/id")
+        return StorageType(self.type)
 
 
 @dataclass(frozen=True)
@@ -54,6 +113,8 @@ class PhysicalTable:
     origin: Origin
     columns: tuple[Column, ...]
     origins: tuple[Origin, ...] = ()
+    relationships: tuple[Relationship, ...] = ()
+    constraints: tuple[Constraint, ...] = ()
 
     @property
     def primary_key(self) -> Column:
@@ -81,6 +142,7 @@ class PhysicalTable:
 class Layout:
     bindings: Mapping[tuple[str, str, str], PhysicalTable]
     origins: Mapping[tuple[str, str, str], Origin]
+    datasets: Mapping[str, Dataset] = dataclass_field(default_factory=dict)
 
     @property
     def tables(self) -> tuple[PhysicalTable, ...]:
@@ -101,8 +163,17 @@ class Layout:
         self.table(dataset, version, projection)
         return self.origins[(dataset, version, projection)]
 
+    def representative(self, table: PhysicalTable) -> tuple[str, str, str]:
+        """Choose one latest-version entry so a shared table is handled only once."""
+        return max(
+            (key for key, physical in self.bindings.items() if physical is table),
+            key=lambda key: self.origin(*key).table.version,
+        )
+
     def dataset(self, dataset: str) -> Dataset:
-        """Resolve a dataset ID to its graph object or raise LookupError if it is absent."""
+        """Find the dataset through its tables so callers needn't store duplicate references."""
+        if dataset in self.datasets:
+            return self.datasets[dataset]
         for (dataset_id, _, _), origin in self.origins.items():
             if dataset_id == dataset:
                 return origin.table.dataset
@@ -177,55 +248,147 @@ def _columns(table: Table) -> tuple[Column, ...]:
     return tuple(result)
 
 
-def _generated(table: Table) -> list[tuple[str, str, Origin, tuple[Column, ...]]]:
-    """Describe nested tables for object arrays, including row keys and parent links."""
+def _relationships(columns: tuple[Column, ...]) -> tuple[Relationship, ...]:
+    """Keep relation targets with the columns so later steps needn't reload schema files."""
+    return tuple(
+        Relationship(
+            column.name,
+            source.relation.target,
+            source.related_fields or (),
+            source.is_loose_relation,
+        )
+        for column in columns
+        if (source := column.field) is not None
+        and source.relation is not None
+        and source.nm_relation is None
+    )
+
+
+def _generated(
+    table: Table,
+) -> list[tuple[str, str, Origin, tuple[Column, ...], tuple[Relationship, ...]]]:
+    """Describe nested and through tables so each stays linked to its source field."""
     result = []
     for source in table.fields:
-        if not source.is_array_of_objects or source.relation is not None:
+        target = source.related_table
+        nested = source.is_array_of_objects and target is None
+        through = target is not None and (
+            source.nm_relation is not None
+            or (
+                not source.is_loose_relation
+                and (source.is_composite_key or target.is_temporal or source.relation_attributes)
+            )
+        )
+        if not nested and not through:
             continue
-        parent_type = "string" if table.has_composite_key else table.identifier_fields[0].type
-        columns = (
+        columns = [
             Column(
                 "id",
                 "integer/autoincrement",
                 Origin(table, source, (source.id,), "row-key"),
                 True,
                 True,
-            ),
-            Column(
-                "parent_id",
-                parent_type,
-                Origin(table, source, (), "parent"),
-            ),
-            *_stored_columns(source.subfields, child=True),
-        )
+            )
+        ]
+        relationships = []
+        if nested:
+            parent_type = "string" if table.has_composite_key else table.identifier_fields[0].type
+            columns.append(Column("parent_id", parent_type, Origin(table, source, (), "parent")))
+            relationships.append(
+                Relationship("parent_id", table, table.identifier_fields, side="parent")
+            )
+            columns.extend(_stored_columns(source.subfields, child=True))
+            relationships.extend(_relationships(tuple(columns[2:])))
+        else:
+            if target is None:
+                raise ValueError(f"Through projection {table.id}.{source.id} has no target.")
+            for side, id_, shortname, related, subfields in (
+                ("source", table.id, table.shortname, table, table.identifier_fields),
+                ("target", source.id, source.shortname, target, source.subfields),
+            ):
+                name = to_snake_case(f"{shortname}_id")
+                composite = related.has_composite_key and (
+                    side == "source" or not source.is_loose_relation
+                )
+                keys = related.identifier_fields if side == "source" else source.related_fields
+                columns.append(
+                    Column(
+                        name,
+                        "object" if composite else "string",
+                        Origin(table, source, (id_,), f"through-{side}"),
+                    )
+                )
+                relationships.append(
+                    Relationship(
+                        name,
+                        related,
+                        keys or (),
+                        source.is_loose_relation if side == "target" else False,
+                        side,
+                    )
+                )
+                if composite:
+                    columns.extend(
+                        Column(
+                            to_snake_case(f"{shortname}_{child.id}"),
+                            child.type,
+                            Origin(table, child, (id_, child.id), f"through-{side}-part"),
+                        )
+                        for child in subfields
+                        if not child.is_temporal_range
+                    )
+            columns.extend(
+                Column(
+                    to_snake_case(child.shortname),
+                    child.type,
+                    Origin(table, child, (source.id, child.id), "relation-attribute"),
+                )
+                for child in source.subfields
+                if child.id in source.relation_attributes
+            )
         result.append(
             (
                 f"{table.id}_{source.id}",
                 f"{table.shortname}_{source.shortname}",
-                Origin(table, source, (source.id,), "nested"),
-                columns,
+                Origin(table, source, (source.id,), "nested" if nested else "through"),
+                tuple(columns),
+                tuple(relationships),
             )
         )
     return result
 
 
 def _shape(table: PhysicalTable) -> tuple:
-    """Extract column metadata for checking whether version bindings can share a table."""
+    """Compare column details so versions share a table only when their layouts match."""
     return tuple(
         (
             column.name,
             column.type,
+            column.array_item_type if column.storage_type().kind == "array" else None,
             column.required,
             column.primary,
             column.origin.path,
+            column.storage_type(),
+            column.storage_type(use_fk_fields=False),
+            (
+                column.relationship.target.dataset.id,
+                column.relationship.target.id,
+                tuple(field.id for field in column.relationship.target_fields),
+                column.relationship.loose,
+            )
+            if column.relationship is not None
+            else None,
         )
         for column in table.columns
     )
 
 
 def plan_layout(graph: Graph, deployment: Deployment | None = None) -> Layout:
-    """Resolve catalog table/column metadata without loading or database I/O."""
+    """Build consistent table and column mappings for imports, migrations and Django models.
+
+    Keep source fields and physical names together without loading schema files or connecting
+    to the database.
+    """
     deployment = deployment or Deployment()
     bindings = {}
     origins = {}
@@ -234,11 +397,21 @@ def plan_layout(graph: Graph, deployment: Deployment | None = None) -> Layout:
     for dataset in graph.datasets.values():
         for version in dataset.versions:
             for table in version.tables:
+                authored = _columns(table)
                 layouts = [
-                    (table.id, table.shortname, Origin(table), _columns(table)),
+                    (table.id, table.shortname, Origin(table), authored, _relationships(authored)),
                     *_generated(table),
                 ]
-                for projection, shortname, origin, columns in layouts:
+                for projection, shortname, origin, columns, relationships in layouts:
+                    columns = tuple(
+                        replace(
+                            column,
+                            relationship=next(
+                                (rel for rel in relationships if rel.column == column.name), None
+                            ),
+                        )
+                        for column in columns
+                    )
                     key = (dataset.id, version.id, projection)
                     origins[key] = origin
                     prefix = to_snake_case(dataset.id) if deployment.with_dataset_prefix else ""
@@ -267,7 +440,25 @@ def plan_layout(graph: Graph, deployment: Deployment | None = None) -> Layout:
                         key, deployment.schema_names.get(parent_key, deployment.database_schema)
                     )
                     target = (schema, name)
-                    candidate = PhysicalTable(projection, schema, name, origin, columns)
+                    candidate = PhysicalTable(
+                        projection,
+                        schema,
+                        name,
+                        origin,
+                        columns,
+                        relationships=relationships,
+                        constraints=tuple(
+                            Constraint(
+                                f"{to_snake_case(dataset.id)}_{version.id}_"
+                                f"{to_snake_case(table.shortname)}_{table.version.vmajor}_"
+                                f"{column.name}_not_contains_slash",
+                                column.name,
+                                key,
+                            )
+                            for column in columns
+                            if column.primary and column.type == "string"
+                        ),
+                    )
                     if target not in physical:
                         physical[target] = candidate
                         physical_owners[target] = (dataset.id, projection)
@@ -280,8 +471,14 @@ def plan_layout(graph: Graph, deployment: Deployment | None = None) -> Layout:
                             )
                         previous = physical[target]
                         if _shape(previous) != _shape(candidate):
+                            previous_bindings = [
+                                binding
+                                for binding, target_ in bindings.items()
+                                if target_ == target
+                            ]
                             raise ValueError(
-                                f"Conflicting layouts for {schema}.{name} in {key!r}."
+                                f"Conflicting layouts for {schema}.{name}: "
+                                f"{previous_bindings!r} and {key!r}."
                             )
                         physical[target] = replace(
                             previous,
@@ -303,6 +500,14 @@ def plan_layout(graph: Graph, deployment: Deployment | None = None) -> Layout:
                                 )
                                 for left, right in zip(previous.columns, columns, strict=True)
                             ),
+                            constraints=previous.constraints
+                            + tuple(
+                                item
+                                for item in candidate.constraints
+                                if item not in previous.constraints
+                            ),
                         )
                     bindings[key] = target
-    return Layout({key: physical[target] for key, target in bindings.items()}, origins)
+    return Layout(
+        {key: physical[target] for key, target in bindings.items()}, origins, graph.datasets
+    )

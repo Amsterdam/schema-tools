@@ -2,11 +2,119 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
+from django.core.management import call_command as django_command
 
 from schematools.contrib.django.factories import remove_dynamic_models
 from schematools.contrib.django.models import Dataset, Profile
+from schematools.naming import to_snake_case
 from schematools.types import DatasetSchema, ProfileSchema, Scope
+from tests.test_graph_repository import _write_json
+
+
+def _fixture_dataset(path):
+    data = json.loads(path.read_text())
+    for version in data["versions"].values():
+        version["tables"] = [
+            json.loads((path.parent / f"{table['$ref']}.json").read_text())
+            if "$ref" in table
+            else table
+            for table in version["tables"]
+        ]
+    return data
+
+
+def _fixture_nodes(value):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _fixture_nodes(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _fixture_nodes(child)
+
+
+def _fixture_id(value):
+    if not isinstance(value, dict):
+        return value
+    return value["$ref"].rsplit("/", 1)[-1] if "$ref" in value else value["id"]
+
+
+@pytest.fixture
+def call_command(tmp_path, here):
+    """Run schema-import tests against a complete, isolated schema repository.
+
+    ``import_schemas`` imports a repository, not a set of unrelated dataset files:
+    it needs the complete authored collection to resolve relations and reconcile
+    datasets that are absent from the source. These regressions start from the
+    smaller dataset-file fixtures, so this wrapper gathers the requested datasets
+    and their relation targets into a temporary repository, adds the minimal
+    publisher and scope documents they reference, and runs the command there.
+    Other management commands are passed through to Django unchanged.
+    """
+    root = tmp_path / "schemas"
+    documents = {}
+
+    def run(name, *args, **options):
+        if name != "import_schemas":
+            return django_command(name, *args, **options)
+        flags = []
+        for path in args:
+            if isinstance(path, str) and path.startswith("--"):
+                flags.append(path)
+                continue
+            data = _fixture_dataset(Path(path))
+            documents[data["id"]] = data
+        pending = list(documents.values())
+        seen = set()
+        while pending:
+            data = pending.pop()
+            if data["id"] in seen:
+                continue
+            seen.add(data["id"])
+            for node in _fixture_nodes(data):
+                if "relation" not in node:
+                    continue
+                target = node["relation"].split(":")[0]
+                if target not in documents:
+                    directory = here / "files" / "datasets" / target
+                    path = (
+                        directory / "dataset.json"
+                        if directory.is_dir()
+                        else directory.with_suffix(".json")
+                    )
+                    documents[target] = _fixture_dataset(path)
+                    pending.append(documents[target])
+        scopes = {"OPENBAAR"}
+        publishers = set()
+        for data in documents.values():
+            publisher = data.get("publisher")
+            if publisher is not None:
+                publishers.add(_fixture_id(publisher))
+            for node in _fixture_nodes(data):
+                for key in ("auth", "filterAuth"):
+                    values = node.get(key, [])
+                    for scope in values if isinstance(values, list) else [values]:
+                        scopes.add(_fixture_id(scope))
+            _write_json(root / "datasets" / data["id"] / "dataset.json", data)
+        for publisher in publishers:
+            _write_json(
+                root / "publishers" / f"{publisher}.json", {"id": publisher, "name": publisher}
+            )
+        for scope in scopes:
+            _write_json(
+                root / "scopes" / "test" / f"{to_snake_case(scope)}.json",
+                {"id": scope, "name": scope},
+            )
+        (root / "profiles").mkdir(exist_ok=True)
+        for kind in ("publisher", "scope"):
+            django_command(f"import_{kind}s", schema_url=root)
+        return django_command(name, root, *flags, **options)
+
+    return run
 
 
 # In test files we use a lot of non-existent scopes, so instead of writing scope
@@ -110,6 +218,7 @@ def hr_dataset(hr_schema: DatasetSchema) -> Dataset:
 def meetbouten_dataset(meetbouten_schema: DatasetSchema) -> Dataset:
     """Create Meetbouten dataset."""
     return Dataset.create_for_schema(meetbouten_schema)
+
 
 @pytest.fixture
 def fietspaaltjes_dataset(fietspaaltjes_schema: DatasetSchema) -> Dataset:
