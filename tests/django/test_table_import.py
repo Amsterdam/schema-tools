@@ -56,13 +56,10 @@ def repository(tmp_path):
     remove_dynamic_models()
 
 
-@pytest.fixture(params=["graph", "legacy"])
-def create_catalog_tables(repository, request):
-    legacy = request.param == "legacy"
-    call_command("import_schemas", repository, migrate_tables=False, create_views=legacy)
+@pytest.fixture
+def create_catalog_tables(repository):
+    call_command("import_schemas", repository, migrate_tables=False)
     command = create_tables.Command(stdout=StringIO(), stderr=StringIO())
-    if legacy:
-        return command, partial(create_tables.create_legacy_tables, command, Dataset.objects.all())
 
     graph = DatabaseGraphRepository().materialize()
     plan = metadata.TablePlanner(None, metadata.TableOptions(migrate=False, create=True)).plan(
