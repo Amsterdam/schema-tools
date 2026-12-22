@@ -1,3 +1,9 @@
+# 2026-12-22 (10.0.0-rc3)
+
+* Complete the graph-based schema import flow with canonical catalog snapshots and planned metadata, table, migration, reset, and view operations.
+* Add graph-based schema change analysis, physical table planning, Django model projections, and migration integration.
+* Remove legacy schema-loading paths from schema, table, and view imports while adding regression coverage for graph-planned behavior.
+
 # 2026-12-21 (10.0.0-rc2)
 
 * Added pure graph comparison and breaking-change analysis.
