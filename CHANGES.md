@@ -1,3 +1,7 @@
+# 2026-12-23 (9.14.11)
+
+* Security fix
+
 # 2026-12-09 (9.14.10)
 
 * Fix bug with reverse relations for Django models

@@ -4,7 +4,7 @@ install:
 	then echo "uv not found, installing..." \
 	&& curl -LsSf https://astral.sh/uv/install.sh | sh; \
 	fi
-	uv sync --all-extras
+	uv sync --all-extras --no-group orjson
 	uv run pre-commit install
 
 .PHONY: test
