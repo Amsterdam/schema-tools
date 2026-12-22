@@ -19,7 +19,7 @@
           "version": "1.0.0",
           "auth": "LEVEL/B",
           "temporal": {
-            "identifier": "volgnummer",
+            "identifier": "id",
             "dimensions": {
               "geldigOp": [
                 "beginGeldigheid",
@@ -250,10 +250,7 @@
           "temporal": {
             "identifier": "volgnummer",
             "dimensions": {
-              "geldigOp": [
-                "beginGeldigheid",
-                "eindGeldigheid"
-              ]
+              "geldigOp": ["begingeldigheid", "eindgeldigheid"]
             }
           },
           "schema": {

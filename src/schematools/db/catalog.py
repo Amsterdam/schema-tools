@@ -164,6 +164,7 @@ def _table_record(table: Table) -> dict[str, Any]:
         "fields": [_field_record(field) for field in table.fields],
         "identifiers": [_field_ref(field) for field in table.identifier_fields],
         "display": _field_ref(table.display_field),
+        "display_identifier": table.display_identifier,
         "temporal": (
             {
                 "identifier": _field_ref(temporal.identifier_field),

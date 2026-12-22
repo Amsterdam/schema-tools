@@ -221,6 +221,7 @@ class Table:
     derived_from: tuple[str, ...] = dataclass_field(default=(), kw_only=True)
     identifier_fields: tuple[Field, ...] = dataclass_field(default=(), kw_only=True)
     display_field: Field | None = dataclass_field(default=None, kw_only=True)
+    display_identifier: bool = dataclass_field(default=False, kw_only=True)
     temporal: Temporal | None = dataclass_field(default=None, kw_only=True)
     main_geometry_field: Field | None = dataclass_field(default=None, kw_only=True)
     related_main_geometry_field: Field | None = dataclass_field(

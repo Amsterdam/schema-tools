@@ -201,6 +201,7 @@ def test_composite_identifiers_do_not_create_storage_fields_in_catalog(tmp_path)
     table["schema"]["properties"]["identification"] = {"type": "string"}
     table["schema"]["identifier"] = ["identification", "sequence"]
     table["schema"]["required"] = ["identification", "sequence"]
+    table["schema"]["display"] = "id"
     table["temporal"] = {"identifier": "sequence", "dimensions": {}}
     _write_json(
         tmp_path / "datasets" / "beta" / "dataset.json",
@@ -214,6 +215,8 @@ def test_composite_identifiers_do_not_create_storage_fields_in_catalog(tmp_path)
     assert places.identifier == ["identification", "sequence"]
     assert [field.id for field in places.fields] == ["sequence", "identification"]
     assert all(field.faker is None for field in places.fields)
+    assert places.display_field is None
+    assert places.display_identifier
 
 
 def test_catalog_projection_and_materialization_detach_mutable_annotations(tmp_path):

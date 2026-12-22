@@ -25,7 +25,7 @@
             "LEVEL/B2"
           ],
           "temporal": {
-            "identifier": "volgnummer",
+            "identifier": "id",
             "dimensions": {
               "geldigOp": [
                 "beginGeldigheid",

@@ -23,7 +23,7 @@
             "$ref": "scopes/HARRY/harryscope2"
           },
           "temporal": {
-            "identifier": "volgnummer",
+            "identifier": "id",
             "dimensions": {
               "geldigOp": [
                 "beginGeldigheid",
@@ -256,10 +256,7 @@
           "temporal": {
             "identifier": "volgnummer",
             "dimensions": {
-              "geldigOp": [
-                "beginGeldigheid",
-                "eindGeldigheid"
-              ]
+              "geldigOp": ["begingeldigheid", "eindgeldigheid"]
             }
           },
           "schema": {

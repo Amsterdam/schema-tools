@@ -740,6 +740,7 @@ def test_materialize_resolves_composite_temporal_relations(
     }
     places["schema"]["identifier"] = ["code", "sequence"]
     places["schema"]["required"] = ["code", "sequence"]
+    places["schema"]["display"] = "id"
     places["temporal"] = {
         "identifier": "sequence",
         "dimensions": {"valid": ["validFrom", "validUntil"]},
@@ -777,6 +778,8 @@ def test_materialize_resolves_composite_temporal_relations(
     )
     assert "id" not in {field.id for field in target.fields}
     assert all(field.faker is None for field in target.fields)
+    assert target.display_field is None
+    assert target.display_identifier
 
 
 def test_materialize_wires_reverse_relations_and_related_main_geometry(tmp_path):
