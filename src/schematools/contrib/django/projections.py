@@ -45,7 +45,7 @@ def column_attribute(table: PhysicalTable, column: Column) -> str:
         return to_snake_case(origin.field.id)
     if origin.purpose.startswith("through-"):
         return to_snake_case("_".join(origin.path))
-    if origin.purpose == "relation-attribute" or table.origin.purpose == "nested":
+    if origin.purpose == "relation-attribute":
         return to_snake_case(origin.field.id)
     return _attribute(origin.field)
 
@@ -167,9 +167,7 @@ class GraphModelFactory:
                 f"Unsupported type {storage.kind!r} for {table.name}.{column.name}."
             ) from exc
         if issubclass(cls, ArrayField):
-            items = source.items if source is not None else None
-            item_type = (items.format or items.type) if items is not None else None
-            item_type = item_type or "string"
+            item_type = column.array_item_type
             try:
                 item_cls = JSON_TYPE_TO_DJANGO[item_type]
             except KeyError as exc:

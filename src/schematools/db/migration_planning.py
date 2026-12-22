@@ -80,6 +80,28 @@ def _table_change(
     surviving = tuple(
         binding for binding in origins if comparison.tables[binding].incoming is not None
     )
+    retained = tuple(
+        binding
+        for binding in surviving
+        if (
+            previous.table(*binding).schema,
+            previous.table(*binding).name,
+        )
+        == (
+            incoming.table(*binding).schema,
+            incoming.table(*binding).name,
+        )
+    )
+    if retained and len(retained) < len(surviving):
+        # Ensure that when a version has a new major table version, we retain the old physical
+        # table.
+
+        # I.e, with dataset v2 being under_development:
+        # Current: dataset v1 -> table/v1, dataset v2 -> table/v1
+        # Next: dataset v1 -> table/v1, dataset v2 -> table/v2
+
+        # We must make sure the old physical table/v1 is retained, and table/v2 is created.
+        surviving = retained
     roots = surviving or origins
     binding = max(roots, key=lambda key: previous.origin(*key).table.version)
     table = comparison.tables[binding]
@@ -142,9 +164,7 @@ class TablePlanner:
                     or (self.options.table_id and self.options.table_id != origin.table.id)
                 ):
                     continue
-                change = _table_change(
-                    self.previous, incoming, physical, comparison, self.options
-                )
+                change = _table_change(self.previous, incoming, physical, comparison, self.options)
                 if change.action != "skip":
                     for layout, bindings in (
                         (self.previous, change.before),

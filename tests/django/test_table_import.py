@@ -17,6 +17,14 @@ from schematools.contrib.django.projections import GraphModelFactory
 from schematools.db.layout import plan_layout
 from schematools.domain.graph import DatabaseGraphRepository
 from schematools.domain.graph.changes import compare_graphs
+from schematools.domain.graph.objects import Dataset as GraphDataset
+from schematools.domain.graph.objects import DatasetVersion as GraphDatasetVersion
+from schematools.domain.graph.objects import Field as GraphField
+from schematools.domain.graph.objects import (
+    FieldItems,
+    Graph,
+)
+from schematools.domain.graph.objects import Table as GraphTable
 from schematools.loaders import CachedSchemaLoader
 from tests.test_graph_repository import _dataset, _repository, _table, _write_json
 
@@ -197,6 +205,34 @@ def test_standalone_creation_uses_catalog_graph_and_preserves_constraints(reposi
     )
 
 
+def test_nested_projection_preserves_parent_prefixes(repository):
+    dataset = GraphDataset("addresses")
+    table = GraphTable("places", dataset=dataset)
+    key = GraphField("id", table=table)
+    items = GraphField(
+        "items",
+        table=table,
+        type="array",
+        items=FieldItems(type="object"),
+    )
+    home = GraphField("home", table=table, type="object", parent_field=items)
+    home_street = GraphField("street", table=table, parent_field=home)
+    home.subfields = (home_street,)
+    work = GraphField("work", table=table, type="object", parent_field=items)
+    work_street = GraphField("street", table=table, parent_field=work)
+    work.subfields = (work_street,)
+    items.subfields = (home, work)
+    table.fields = (key, items)
+    table.identifier_fields = (key,)
+    dataset.versions = (GraphDatasetVersion("v1", (table,), dataset=dataset),)
+
+    model = GraphModelFactory(plan_layout(Graph([dataset]))).build_model(
+        ("addresses", "v1", "places_items")
+    )
+
+    assert {"home_street", "work_street"} <= {field.name for field in model._meta.fields}
+
+
 def test_complete_plan_precedes_metadata_and_soft_deletion(repository):
     call_command("import_schemas", repository, create_tables=True)
     Dataset.objects.filter(name="alpha").update(delete_date=timezone.now())
@@ -300,6 +336,41 @@ def test_shared_table_changes_once_and_nested_changes_use_the_same_plan(reposito
             assert sum(f'CREATE TABLE "{name}"' in sql for sql in statements) == 1
     else:
         assert sum(sql.count('ADD COLUMN "extra"') for sql in statements) == 1
+
+
+def test_new_table_major_preserves_shared_version_storage(repository):
+    path = repository / "datasets" / "alpha" / "dataset.json"
+    data = json.loads(path.read_text())
+    data["versions"]["v2"] = json.loads(json.dumps(data["versions"]["v1"]))
+    data["versions"]["v2"]["status"] = "under_development"
+    _write_json(path, data)
+    call_command("import_schemas", path, create_tables=True)
+
+    with connection.cursor() as cursor:
+        cursor.execute("INSERT INTO alpha_source_v1 (id) VALUES ('preserved')")
+        cursor.execute(
+            "INSERT INTO alpha_source_nested_items_v1 (parent_id) VALUES ('preserved')"
+        )
+
+    data["versions"]["v2"]["tables"][0]["version"] = "2.0.0"
+    data["versions"]["v2"]["tables"][0]["status"] = "under_development"
+    _write_json(path, data)
+    call_command("import_schemas", path, create_tables=True)
+
+    names = connection.introspection.table_names()
+    assert "alpha_source_v1" in names
+    assert "alpha_source_v2" in names
+    assert "alpha_source_nested_items_v1" in names
+    assert "alpha_source_nested_items_v2" in names
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT id FROM alpha_source_v1")
+        assert cursor.fetchall() == [("preserved",)]
+        cursor.execute("SELECT id FROM alpha_source_v2")
+        assert cursor.fetchall() == []
+        cursor.execute("SELECT parent_id FROM alpha_source_nested_items_v1")
+        assert cursor.fetchall() == [("preserved",)]
+        cursor.execute("SELECT parent_id FROM alpha_source_nested_items_v2")
+        assert cursor.fetchall() == []
 
 
 def test_repository_import_migrates_all_changed_datasets(repository):

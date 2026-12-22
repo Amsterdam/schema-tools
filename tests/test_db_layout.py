@@ -215,6 +215,43 @@ def test_version_bindings_preserve_origins_for_shared_storage():
         plan_layout(Graph([dataset]))
 
 
+@pytest.mark.parametrize(
+    ("first_items", "second_items", "conflicts"),
+    [
+        (FieldItems(type="string"), FieldItems(type="integer"), True),
+        (FieldItems(), FieldItems(type="string"), False),
+        (
+            FieldItems(type="string", format="date"),
+            FieldItems(type="string"),
+            True,
+        ),
+    ],
+)
+def test_shared_array_layout_compares_effective_item_types(
+    first_items, second_items, conflicts
+):
+    dataset = Dataset("city")
+    tables = []
+    for items in (first_items, second_items):
+        table = Table("points", dataset=dataset)
+        key = Field("id", table=table)
+        values = Field("values", table=table, type="array", items=items)
+        table.fields = (key, values)
+        table.identifier_fields = (key,)
+        tables.append(table)
+    dataset.versions = tuple(
+        DatasetVersion(version, (table,), dataset=dataset)
+        for version, table in zip(("v1", "v2"), tables, strict=True)
+    )
+
+    if conflicts:
+        with pytest.raises(ValueError, match="Conflicting layouts"):
+            plan_layout(Graph([dataset]))
+    else:
+        layout = plan_layout(Graph([dataset]))
+        assert layout.table("city", "v1", "points") is layout.table("city", "v2", "points")
+
+
 def test_through_layout_keeps_composite_origins_types_and_creation_constraints():
     dataset = Dataset("bag")
     table = Table("objects", dataset=dataset, shortname_override="obj")

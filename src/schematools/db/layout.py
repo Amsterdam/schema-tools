@@ -69,6 +69,14 @@ class Column:
         """Return the authored field behind this column, if one exists."""
         return self.origin.field
 
+    @property
+    def array_item_type(self) -> str:
+        """Resolve the effective array item type, matching Django's string fallback."""
+        source = self.field
+        items = source.items if source is not None else None
+        item_type = (items.format or items.type) if items is not None else None
+        return item_type or "string"
+
     def storage_type(self, *, use_fk_fields: bool = True) -> StorageType:
         """Choose the database type so creation and migration agree on how relations are stored."""
         relation = self.relationship
@@ -356,6 +364,7 @@ def _shape(table: PhysicalTable) -> tuple:
         (
             column.name,
             column.type,
+            column.array_item_type if column.storage_type().kind == "array" else None,
             column.required,
             column.primary,
             column.origin.path,
