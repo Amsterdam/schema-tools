@@ -9,7 +9,7 @@ import pytest
 from django.db import ProgrammingError
 
 from schematools.contrib.django.db import create_tables
-from schematools.contrib.django.factories import schema_model_mockers_factory
+from schematools.contrib.django.factories import DjangoModelFactory, schema_model_mockers_factory
 from schematools.contrib.django.faker import get_field_factory
 from schematools.contrib.django.faker.create import create_data_for
 from schematools.contrib.django.faker.relate import relate_datasets
@@ -391,3 +391,43 @@ def test_mocking_fills_nested_objects(
     # the value is a string or has a certain length
     assert hasattr(kad_obj, "soort_cultuur_onbebouwd_code")
     assert hasattr(kad_obj, "soort_cultuur_onbebouwd_omschrijving")
+
+
+@pytest.mark.django_db
+def test_mocking_links_nested_rows_to_parents(verblijfsobjecten_dataset, gebieden_dataset):
+    datasets = (gebieden_dataset, verblijfsobjecten_dataset)
+    for dataset in datasets:
+        create_tables(dataset)
+
+    factory = DjangoModelFactory(verblijfsobjecten_dataset)
+    projections = factory.layout.version(factory.schema.id, factory.schema.default_version)
+    nested_tables = [
+        table
+        for table in projections.values()
+        if table.origin.purpose == "nested"
+        and table.origin.table.id == "verblijfsobjecten"
+    ]
+    assert nested_tables
+
+    mockers = [
+        mocker
+        for dataset in datasets
+        for mocker in schema_model_mockers_factory(
+            dataset, base_app_name="dso_api.dynamic_api"
+        )
+    ]
+    models = {
+        mocker._meta.get_model_class()._meta.model_name: mocker._meta.get_model_class()
+        for mocker in mockers
+    }
+    for mocker in mockers:
+        mocker.create()
+
+    relate_datasets(*datasets)
+
+    parent_ids = set(models["verblijfsobjecten"].objects.values_list("id", flat=True))
+    for table in nested_tables:
+        model = models[to_snake_case(table.id)]
+        rows = list(model.objects.all())
+        assert rows
+        assert all(row.parent_id in parent_ids for row in rows)

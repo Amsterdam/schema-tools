@@ -403,7 +403,9 @@ def _get_mock_fields(table: PhysicalTable) -> dict[str, BaseDeclaration]:
     for column in table.columns:
         attribute = column_attribute(table, column)
         if column.primary and column.encoding == "join":
-            parts = tuple(_attribute(field) for field in table.origin.table.identifier_fields)
+            parts = tuple(
+                column_attribute(table, table.source_column(path)) for path in column.paths
+            )
             fields[attribute] = LazyAttribute(
                 lambda obj, parts=parts: ".".join(str(getattr(obj, name)) for name in parts)
             )
