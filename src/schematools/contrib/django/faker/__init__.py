@@ -21,6 +21,8 @@ from schematools.contrib.django.faker.providers import (  # noqa: F401, this is 
     nuller,
     pyfloat,
 )
+from schematools.db.layout import Column
+from schematools.domain.graph.objects import Field
 from schematools.types import DatasetFieldSchema
 
 LOCALE = "nl_NL"
@@ -35,12 +37,12 @@ class Declaration:
     """
 
     cls: ClassVar[type] = BaseDeclaration
-    arg: Any | None = None
+    arg: Any = None
     declaration_kwargs: dict[str, Any] = dataclass_field(default_factory=dict)
     field_kwargs: dict[str, Any] = dataclass_field(default_factory=dict)
     field_arg: Any | None = dataclass_field(init=False)
 
-    def get_call_param_modifiers(self, field) -> tuple(Any, dict[str, Any]):
+    def get_call_param_modifiers(self, field) -> tuple[Any, dict[str, Any]]:
         """Get modifications to the args and kwarg for the __call__.
 
         When a Declaration is being used to create the actual mock data,
@@ -66,7 +68,7 @@ class Sequence(Declaration):
     """Declaration wrapper, wrapping the standard FactoryBoy Sequence."""
 
     cls: ClassVar = FactoryBoySequence
-    arg: Callable[[], Any] = int
+    arg: Callable[[int], Any] = int
 
 
 @dataclass
@@ -101,9 +103,9 @@ class Faker(Declaration):
     def __post_init__(self):
         self.declaration_kwargs["locale"] = LOCALE
 
-    def get_call_param_modifiers(self, field) -> tuple(Any, dict[str, Any]):
+    def get_call_param_modifiers(self, field) -> tuple[Any, dict[str, Any]]:
         arg, kwargs = super().get_call_param_modifiers(field)
-        if (elements := field.get("enum")) is not None:
+        if (elements := field.enum) is not None:
             kwargs["elements"] = elements
             arg = "random_element"
         return arg, kwargs
@@ -115,14 +117,14 @@ class GeoFaker(Faker):
 
     arg: str = "geo"  # The registered `geo` faker
 
-    def get_call_param_modifiers(self, field) -> tuple(Any, dict[str, Any]):
+    def get_call_param_modifiers(self, field) -> tuple[Any, dict[str, Any]]:
         arg, kwargs = super().get_call_param_modifiers(field)
         return None, kwargs | {"crs": CRS.from_string(field.crs)}
 
 
 @dataclass
 class NullableFaker(Faker):
-    def get_call_param_modifiers(self, field) -> tuple(Any, dict[str, Any]):
+    def get_call_param_modifiers(self, field) -> tuple[Any, dict[str, Any]]:
         arg, kwargs = super().get_call_param_modifiers(field)
         return None, kwargs | {"nullable": not field.required}
 
@@ -136,13 +138,13 @@ class NullableIntFaker(Faker):
 
     arg: str = "nullable_int"
 
-    def get_call_param_modifiers(self, field) -> tuple(Any, dict[str, Any]):
+    def get_call_param_modifiers(self, field) -> tuple[Any, dict[str, Any]]:
         arg, kwargs = super().get_call_param_modifiers(field)
         if arg == "random_element":  # for enums, we return here
             return arg, kwargs
-        if (min_ := field.get("minimum")) is not None:
+        if (min_ := field.constraints.get("minimum")) is not None:
             kwargs["min_"] = min_
-        if (max_ := field.get("maximum")) is not None:
+        if (max_ := field.constraints.get("maximum")) is not None:
             kwargs["max_"] = max_
         return None, kwargs
 
@@ -156,11 +158,11 @@ class NullableFloatFaker(Faker):
 
     arg: str = "nullable_float"
 
-    def get_call_param_modifiers(self, field) -> tuple(Any, dict[str, Any]):
+    def get_call_param_modifiers(self, field) -> tuple[Any, dict[str, Any]]:
         arg, kwargs = super().get_call_param_modifiers(field)
-        if (min_value := field.get("minimum")) is not None:
+        if (min_value := field.constraints.get("minimum")) is not None:
             kwargs["min_value"] = min_value
-        if (max_value := field.get("maximum")) is not None:
+        if (max_value := field.constraints.get("maximum")) is not None:
             kwargs["max_value"] = max_value
         return None, kwargs
 
@@ -214,9 +216,57 @@ DECLARATION_LOOKUP = {
 }
 
 
-def get_field_factory(field: DatasetFieldSchema) -> BaseDeclaration:
+@dataclass(frozen=True)
+class _FakerInput:
+    type: str
+    format: str | None
+    crs: str | None
+    required: bool
+    enum: tuple | None
+    constraints: dict[str, Any]
+    faker: Any
+
+
+def get_field_factory(
+    field: DatasetFieldSchema | Field | Column,
+    *,
+    autoincrement: bool = False,
+    relation: bool = False,
+) -> BaseDeclaration:
     """Gets the appropriate field factory."""
-    field_type = field.type
+    if isinstance(field, Column):
+        column = field
+        source = (
+            column.field
+            if column.origin.purpose
+            not in {"row-key", "parent", "through-source", "through-target"}
+            else None
+        )
+        type_ = column.type
+        required = column.required
+    else:
+        column = None
+        source = field
+        type_ = source.type
+        required = source.required
+    if isinstance(source, DatasetFieldSchema):
+        bounds = {key: source[key] for key in ("minimum", "maximum") if key in source}
+        enum = tuple(source["enum"]) if "enum" in source else None
+    else:
+        bounds = dict(source.constraints) if isinstance(source, Field) else {}
+        enum = source.enum if isinstance(source, Field) else None
+    spec = _FakerInput(
+        type_,
+        source.format if source is not None else None,
+        source.crs if source is not None else None,
+        required,
+        enum,
+        bounds,
+        source.faker if source is not None else None,
+    )
+    field_type = spec.type
+    if autoincrement and not field_type.endswith("/autoincrement"):
+        field_type += "/autoincrement"
     # reduce amsterdam schema refs to their fragment
     if field_type.startswith(settings.SCHEMA_DEFS_URL):
         field_type = urlparse(field_type).fragment
@@ -224,17 +274,19 @@ def get_field_factory(field: DatasetFieldSchema) -> BaseDeclaration:
     # If, in addition to a type, a format has been defined
     # for a field, the format will be used to look up the
     # appropriate provider.
-    if (format_ := field.format) is not None:
+    if (format_ := spec.format) is not None:
         field_type = format_
 
     # If a faker has been defined for the field, this
     # faker is used for the provider lookup.
     schema_faker_kwargs = {}
-    if (schema_faker := field.faker) is not None:
+    if relation:
+        field_type = "nuller"
+    elif (schema_faker := spec.faker) is not None:
         field_type = schema_faker.name
         schema_faker_kwargs = schema_faker.properties
     declaration_maker = DECLARATION_LOOKUP.get(field_type)
     if declaration_maker is None:
         raise ValueError(f"No declaration defined for field with type {field_type}")
 
-    return declaration_maker(field, **schema_faker_kwargs)
+    return declaration_maker(spec, **schema_faker_kwargs)

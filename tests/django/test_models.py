@@ -7,7 +7,7 @@ from django.db.models.base import ModelBase
 from django.db.models.fields import DateTimeField
 
 from schematools.contrib.django.db import create_tables
-from schematools.contrib.django.factories import DjangoModelFactory
+from schematools.contrib.django.factories import DjangoModelFactory, model_mocker_factory
 from schematools.contrib.django.models import (
     Dataset,
     DatasetTable,
@@ -16,7 +16,117 @@ from schematools.contrib.django.models import (
     LooseRelationField,
     LooseRelationManyToManyField,
 )
+from schematools.db.layout import Deployment, plan_layout
+from schematools.domain.graph.objects import (
+    AdditionalRelation,
+    Field,
+    FieldItems,
+    Graph,
+    RelationKind,
+    Table,
+    TableRelation,
+)
+from schematools.domain.graph.objects import (
+    Dataset as GraphDataset,
+)
+from schematools.domain.graph.objects import (
+    DatasetVersion as GraphVersion,
+)
+from schematools.factories import tables_factory
 from schematools.types import DatasetVersionSchema
+
+
+def test_graph_models_share_storage_but_keep_authored_orm_names():
+    dataset = GraphDataset("city")
+    areas = Table("areas", dataset=dataset, shortname_override="a")
+    code = Field("codePart", table=areas, shortname_override="c")
+    revision = Field("revision", table=areas, type="integer")
+    areas.fields = (code, revision)
+    areas.identifier_fields = (code, revision)
+    assets = Table("assets", dataset=dataset, shortname_override="ast")
+    key = Field("id", table=assets, type="integer/autoincrement")
+    reference = Field("areaRef", table=assets, type="object", shortname_override="ar")
+    reference.subfields = (
+        Field("codePart", table=assets, parent_field=reference),
+        Field("revision", table=assets, parent_field=reference, type="integer"),
+    )
+    reverse = AdditionalRelation("assetItems", areas, assets, reference, related_dataset=dataset)
+    reference.relation = TableRelation(areas, RelationKind.ONE_TO_MANY, (code, revision), reverse)
+    links = Field(
+        "regions",
+        table=assets,
+        type="array",
+        items=FieldItems(type="object"),
+        shortname_override="rs",
+    )
+    links.subfields = tuple(
+        Field(field.id, table=assets, parent_field=links, type=field.type)
+        for field in areas.fields
+    )
+    links.relation = TableRelation(areas, RelationKind.MANY_TO_MANY, (code, revision))
+    assets.fields = (key, reference, links)
+    assets.identifier_fields = (key,)
+    dataset.versions = tuple(
+        GraphVersion(version, (areas, assets), dataset=dataset) for version in ("v1", "v2")
+    )
+    layout = plan_layout(
+        Graph([dataset]),
+        Deployment(
+            database_schema="stage",
+            table_names={
+                ("city", "v1", "areas"): "city_a_v1_new",
+                ("city", "v1", "assets"): "city_ast_v1_new",
+                ("city", "v2", "areas"): "city_a_v1_new",
+                ("city", "v2", "assets"): "city_ast_v1_new",
+            },
+        ),
+    )
+
+    generated = {
+        model._meta.model_name: model
+        for model in DjangoModelFactory(dataset, layout=layout).build_models()
+    }
+    area = generated["areas"]
+    asset = generated["assets"]
+    fk = asset._meta.get_field("area_ref")
+    assert (fk.name, fk.attname, fk.column, fk.deconstruct()[3]["to_fields"]) == (
+        "area_ref",
+        "area_ref_id",
+        "ar_id",
+        ["code_part", "revision"],
+    )
+    assert area._meta.ordering == ["code_part", "revision"]
+    assert area._meta.constraints[0].name == "city_v2_a_v1_id_not_contains_slash"
+    assert area._meta.get_field("asset_items").related_model is asset
+    assert asset._meta.get_field("regions").remote_field.through_fields == ["assets", "regions"]
+    through = generated["assets_regions"]
+    assert through._meta.get_field("assets").column == "ast_id"
+    assert isinstance(through._meta.get_field("assets").target_field, models.AutoField)
+    sql_table = tables_factory(dataset, layout=layout)["assets_regions"]
+    assert sql_table.info["projection"] is through._projection
+    assert (sql_table.schema, sql_table.name) == ("stage", "city_ast_rs_v1_new")
+    assert through._meta.db_table == '"stage"."city_ast_rs_v1_new"'
+    mocker = model_mocker_factory(dataset, areas, layout=layout)
+    mocked = mocker.build(code_part="A", revision=2)
+    assert (mocked.id, mocked.code_part, mocked.revision) == ("A.2", "A", 2)
+    assert areas.fields == (code, revision)
+
+
+def test_django_factory_maps_schema_types_to_django_fields():
+    dataset = GraphDataset("measurements", crs="EPSG:7415")
+    table = Table("points", dataset=dataset)
+    key = Field("id", table=table, type="integer/autoincrement", required=True)
+    amount = Field("amount", table=table, type="number", multipleof=0.01)
+    geometry = Field("position", table=table, type="https://geojson.org/schema/Point.json")
+    table.fields = (key, amount, geometry)
+    table.identifier_fields = (key,)
+    dataset.versions = (GraphVersion("v1", (table,), dataset=dataset),)
+
+    model = DjangoModelFactory(dataset).build_model(table)
+
+    assert isinstance(model._meta.pk, models.AutoField)
+    assert isinstance(model._meta.get_field("amount"), models.FloatField)
+    assert model._meta.get_field("position").dim == 3
 
 
 class TestDjangoModelFactory:

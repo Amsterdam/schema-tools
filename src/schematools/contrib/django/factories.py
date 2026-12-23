@@ -1,23 +1,29 @@
 from __future__ import annotations
 
 from collections.abc import Collection
-from typing import Any, TypeVar
-from urllib.parse import urlparse
+from typing import Any, Generic, TypeVar, cast
 
 from django.apps import apps
-from django.conf import settings
 from django.contrib.gis.db import models
-from django.contrib.gis.db import models as gis_models
 from django.contrib.postgres.fields import ArrayField
-from django.db.models import CheckConstraint, Q
 from django.db.models.base import ModelBase
+from factory import LazyAttribute
 from factory.declarations import BaseDeclaration
 
-from schematools import SRID_3D
 from schematools.contrib.django import app_config, signals
+from schematools.db.layout import Column, Layout, PhysicalTable, Relationship, plan_layout
+from schematools.domain.graph.objects import Dataset as GraphDataset
+from schematools.domain.graph.objects import Field, Graph, Table
 from schematools.naming import to_snake_case
-from schematools.types import DatasetFieldSchema, DatasetSchema, DatasetTableSchema
+from schematools.projection_inputs import legacy_projection_inputs
+from schematools.types import DatasetSchema, DatasetTableSchema
 
+from .layout_adapter import (
+    django_field_class,
+    django_type_key,
+    geometry_options,
+    slash_constraints,
+)
 from .mockers import DynamicModelMocker
 from .models import (
     CompositeForeignKeyField,
@@ -27,50 +33,17 @@ from .models import (
     LooseRelationManyToManyField,
 )
 
-TypeAndSignature = tuple[type[models.Field], tuple, dict[str, Any]]
 M = TypeVar("M", bound=DynamicModel)
 MODEL_CREATION_COUNTER = 1
 MODEL_MOCKER_CREATION_COUNTER = 1
 
-JSON_TYPE_TO_DJANGO: dict[str, type[models.Field]] = {
-    "string": models.CharField,
-    "integer": models.BigIntegerField,
-    "integer/autoincrement": models.AutoField,
-    "string/autoincrement": models.CharField,
-    "datetime": models.DateTimeField,
-    "number": models.FloatField,
-    "boolean": models.BooleanField,
-    "array": ArrayField,
-    # Format variants of type string
-    "date": models.DateField,
-    "time": models.TimeField,
-    "date-time": models.DateTimeField,
-    "uri": models.URLField,
-    "email": models.EmailField,
-    "blob-azure": models.CharField,
-    # "object" handled elsewhere, unless format is json
-    # Format variant for type = object and format = json
-    "json": models.JSONField,
-    "/definitions/id": models.IntegerField,
-    "/definitions/schema": models.CharField,
-    "https://geojson.org/schema/Geometry.json": gis_models.GeometryField,
-    "https://geojson.org/schema/Point.json": gis_models.PointField,
-    "https://geojson.org/schema/MultiPoint.json": gis_models.MultiPointField,
-    "https://geojson.org/schema/Polygon.json": gis_models.PolygonField,
-    "https://geojson.org/schema/MultiPolygon.json": gis_models.MultiPolygonField,
-    "https://geojson.org/schema/LineString.json": gis_models.LineStringField,
-    "https://geojson.org/schema/MultiLineString.json": gis_models.MultiLineStringField,
-    "https://geojson.org/schema/GeometryCollection.json": gis_models.GeometryCollectionField,
-}
-
 
 def remove_dynamic_models() -> None:
-    """Erase model caches for dynamically generated models.
-    This completely removes the models from the Django app registry.
+    """Unregister dynamic models and invalidate Django's model registry cache.
 
-    If your own code also holds references to models, these need to be removed separately.
-    The :func:`is_dangling_model` function allows to check whether a model originated
-    from a previous factory invocation.
+    References held by application code are not cleared. Use
+    :func:`is_dangling_model` to identify model classes from an earlier registry
+    generation.
     """
     virtual_apps = [
         name
@@ -80,8 +53,7 @@ def remove_dynamic_models() -> None:
     for app_label in virtual_apps:
         del apps.all_models[app_label]
         del apps.app_configs[app_label]
-
-    # See if there are dynamic models registered in other apps, erase them too.
+    # Dynamic models can also be registered under ordinary app configurations.
     for app_label, app_models in apps.all_models.items():
         dynamic_models = [
             name for name, model in app_models.items() if issubclass(model, DynamicModel)
@@ -89,510 +61,409 @@ def remove_dynamic_models() -> None:
         for model_name in dynamic_models:
             del app_models[model_name]
             del apps.app_configs[app_label].models[model_name]
-
-    # Allow other apps to clear their caches too
+    # Other integrations may cache data derived from registered dynamic models.
     signals.dynamic_models_removed.send(sender=None)
-
-    # This also clears FK caches of other models that may have foreign keys:
+    # Django caches relation metadata as well as model lookups.
     apps.clear_cache()
-
-    # Allow code to detect whether a model is still alive despite having cleared all caches.
+    # Existing references can detect that their model belongs to the old registry.
     global MODEL_CREATION_COUNTER
     MODEL_CREATION_COUNTER += 1
 
 
 def is_dangling_model(model: type[DynamicModel]) -> bool:
-    """Tell whether the model should have been removed, as everything reloaded."""
+    """Return whether a model was created before the current registry generation."""
     return model.CREATION_COUNTER < MODEL_CREATION_COUNTER
 
 
-class DjangoModelFactory:
-    """Thic class builds the Django models while continuously being aware of the dataset versions
+def _attribute(field: Field) -> str:
+    if field.parent_field is not None and field.parent_field.is_object:
+        return to_snake_case(f"{field.parent_field.id}_{field.id}")
+    return to_snake_case(field.id)
 
-    Encapsulates the logic of the legacy factory functions below. # TODO: REMOVE
-    Since relations need to be aware of which version of the dataset it relates to, we must keep
-    track of the version and walk over the tree of tables in each version.
+
+def column_attribute(table: PhysicalTable, column: Column) -> str:
+    """ORM names follow authored names, never SQL shortnames."""
+    origin = column.origin
+    if origin.purpose == "parent":
+        return "parent"
+    if origin.purpose in {"row-key", "composite-key"}:
+        return "id"
+    if origin.field is None:
+        raise ValueError(f"Column {column.name!r} has no authored naming origin.")
+    if origin.purpose.startswith("through-"):
+        if origin.purpose == "through-source":
+            return to_snake_case(table.origin.table.id)
+        if origin.purpose == "through-target":
+            source = table.origin.field
+            if source is None:
+                raise ValueError(f"Through projection {table.id!r} has no field origin.")
+            return to_snake_case(source.id)
+        return to_snake_case("_".join(origin.path))
+    if origin.purpose == "relation-attribute" or table.origin.purpose == "nested":
+        return to_snake_case(origin.field.id)
+    return _attribute(origin.field)
+
+
+class DjangoModelFactory(Generic[M]):
+    """Build versioned Django models from a graph's relational projection.
+
+    A shared layout can be supplied to reuse planning; otherwise it is planned
+    from the graph dataset. Dataset wrappers remain supported through a temporary
+    legacy-input adapter.
     """
 
     def __init__(
         self,
-        dataset: Dataset,
-        base_app_name: str = "dso_api.dynamic_api",
-        base_model: type[M] = DynamicModel,
+        dataset: Dataset | GraphDataset,
+        base_app_name: str | None = None,
+        base_model: type[M] | None = None,
+        *,
+        layout: Layout | None = None,
     ):
         self.dataset = dataset
-        self.schema: DatasetSchema = dataset.schema
-        self.base_model = base_model
-        self.base_app_name = base_app_name
-        self.models = []
-        # Set _current_version to default in case we directly call `build_model()`
-        self._current_version: str = self.schema.default_version
+        self.legacy_schema: DatasetSchema | None = None
+        if isinstance(dataset, GraphDataset):
+            self.schema = dataset
+            self.layout = layout or plan_layout(Graph([dataset]))
+        else:
+            self.legacy_schema = dataset.schema
+            if layout is None:
+                inputs = legacy_projection_inputs(self.legacy_schema)
+                self.schema = inputs.graph.get_dataset(self.legacy_schema.id)
+                self.layout = plan_layout(inputs.graph)
+            else:
+                self.schema = layout.dataset(self.legacy_schema.id)
+                self.layout = layout
+        self.base_model = base_model or DynamicModel
+        self.base_app_name = base_app_name or "dso_api.dynamic_api"
+        self.models: list[type[M]] = []
+        self._current_version = self.schema.default_version
 
     def set_version(self, version: str) -> None:
-        """Set the current version for the factory, so that relations are properly linked."""
-        if version not in self.schema.versions:
-            raise ValueError(f"Version {version} not found in dataset schema.")
+        """Select the version used by subsequent model builds and relation targets."""
+        self.schema.get_version(version)
         self._current_version = version
 
     def build_models(self, *, use_fk_fields: bool = True) -> list[type[M]]:
-        """Main entrypoint, creates a list of django models for a dataset.
+        """Build Django models for every table projection in every dataset version.
 
-        Ensures relations are built properly between versions.
+        The active version is updated before each build so relations resolve to
+        models from the corresponding version.
         """
-        for vmajor, version in self.schema.versions.items():
-            self._current_version = vmajor
-            for table in version.get_tables(include_nested=True, include_through=True):
+        for version in self.schema.versions:
+            self._current_version = version.id
+            for table in self.layout.version(self.schema.id, version.id).values():
                 self.models.append(self.build_model(table, use_fk_fields=use_fk_fields))
-
         return self.models
 
     def build_model(
         self,
-        table_schema: DatasetTableSchema,
+        table_schema: DatasetTableSchema | Table | PhysicalTable,
         meta_options: dict[str, Any] | None = None,
         *,
         use_fk_fields: bool = True,
     ) -> type[M]:
-        """Generate a Django model class from a JSON Schema definition."""
-        app_label = self.get_app_label(self.schema)
-        module_name = f"{self.base_app_name}.{app_label}.models"
-        is_temporal = table_schema.is_temporal
-        display_field = table_schema.display_field
+        """Build a Django model for a table in the active dataset version.
 
-        # Generate fields
+        Inputs may be a catalog table, graph table, or already-resolved physical
+        table. ``meta_options`` overrides generated Django ``Meta`` attributes.
+        """
+        physical = (
+            table_schema
+            if isinstance(table_schema, PhysicalTable)
+            else self.layout.table(self.schema.id, self._current_version, table_schema.id)
+        )
+        table = self.layout.origin(self.schema.id, self._current_version, physical.id).table
         fields = {}
-        constraints = []
-
-        for field in table_schema.get_fields(include_subfields=True):
-            # skip schema field for now
-            # skip nested tables and fields that are only added for temporality
-            if (
-                field.type.endswith("definitions/schema")
-                or field.is_nested_table
-                or field.is_temporal_range
-            ):
-                continue
-
-            model_field = self._model_field_factory(field, use_fk_fields=use_fk_fields)
-
-            model_field.name = field.python_name  # Generate name, fix if needed.
-            model_field.field_schema = field  # avoid extra lookups.
-            fields[model_field.name] = model_field
-
-            # Non-composite string identifiers may not contain forwardslashes, since this
-            # breaks URL matching when they are used in URL paths.
-            if field.is_primary and field.type == "string":
-                # To make sure OneToOneField relations also support the '__contains' lookup,
-                # that lookup type is registered with this field class in apps.py.
-                table_name = (
-                    f"{self.schema.db_name}_{self._current_version}_"
-                    f"{table_schema.db_name_variant(with_dataset_prefix=False)}_{field.db_name}"
-                )
-                constraints.append(
-                    CheckConstraint(
-                        condition=~Q(**{f"{model_field.name}__contains": "/"}),
-                        name=f"{table_name}_not_contains_slash",
-                    )
-                )
-
-        # Generate Meta part
-        meta_cls = type(
+        binding = (self.schema.id, self._current_version, physical.id)
+        constraints = slash_constraints(self.layout, binding, column_attribute)
+        for column in physical.columns:
+            attribute = column_attribute(physical, column)
+            model_field = self._column_field(physical, column, use_fk_fields)
+            model_field.name = attribute
+            setattr(model_field, "field_schema", column.field or column.origin)  # noqa: B010
+            setattr(model_field, "projection_column", column)  # noqa: B010
+            fields[attribute] = model_field
+        if physical.origin.purpose == "authored":
+            for field in table.fields:
+                if field.nm_relation is not None:
+                    fields[_attribute(field)] = self._many_to_many(field)
+        ordering = (
+            [_attribute(field) for field in table.identifier_fields]
+            if physical.origin.purpose == "authored"
+            else ["id"]
+        )
+        app_label = self.get_app_label(self.schema)
+        original = table
+        if self.legacy_schema is not None:
+            # Retain API metadata until the schema-document/API caller migration.
+            original = self.legacy_schema.get_table_by_id(
+                physical.id, version=self._current_version
+            )
+        display = (
+            (
+                "id"
+                if table.display_identifier
+                else _attribute(table.display_field)
+                if table.display_field is not None
+                else None
+            )
+            if physical.origin.purpose == "authored"
+            else None
+        )
+        meta = type(
             "Meta",
             (),
             {
                 "managed": False,
-                "db_table": table_schema.db_name,
+                "db_table": physical.name
+                if physical.schema == "public"
+                else f'"{physical.schema}"."{physical.name}"',
                 "app_label": app_label,
-                "verbose_name": (table_schema.title or table_schema.id).capitalize(),
-                "ordering": [idf.python_name for idf in table_schema.identifier_fields],
+                "verbose_name": (table.title or physical.id).capitalize(),
+                "ordering": ordering,
                 "constraints": constraints,
                 **(meta_options or {}),
             },
         )
-        dataset_versions = (
-            [self._current_version]
-            if table_schema.is_through_table
-            else [v.version for v in self.schema.versions.values() if table_schema in v.tables]
+        model = cast(
+            type[M],
+            ModelBase(
+                self.get_model_name(physical),
+                (self.base_model,),
+                {
+                    **fields,
+                    "__doc__": table.description or "",
+                    "_dataset": self.dataset,
+                    "_dataset_versions": [
+                        version.id
+                        for version in self.schema.versions
+                        if self.layout.version(self.schema.id, version.id).get(physical.id)
+                        is physical
+                    ],
+                    "_table_schema": original,
+                    "_dataset_schema": self.legacy_schema or self.schema,
+                    "_projection": physical,
+                    "_display_field": display,
+                    "_is_temporal": table.is_temporal
+                    if physical.origin.purpose == "authored"
+                    else False,
+                    "CREATION_COUNTER": MODEL_CREATION_COUNTER,
+                    "__module__": f"{self.base_app_name}.{app_label}.models",
+                    "Meta": meta,
+                },
+            ),
         )
-        model_class = ModelBase(
-            self.get_model_name(table_schema),
-            (self.base_model,),
-            {
-                **fields,
-                "__doc__": table_schema.description or "",
-                "_dataset": self.dataset,
-                "_dataset_versions": dataset_versions,
-                "_table_schema": table_schema,
-                "_dataset_schema": self.schema,
-                "_display_field": (
-                    display_field.python_name if display_field is not None else None
-                ),
-                "_is_temporal": is_temporal,
-                "CREATION_COUNTER": MODEL_CREATION_COUNTER,  # for debugging recreation
-                "__module__": module_name,
-                "Meta": meta_cls,
-            },
-        )
+        app_config.register_model(app_label, model)
+        return model
 
-        app_config.register_model(app_label, model_class)
-        return model_class
-
-    def get_model_name(self, table_schema: DatasetTableSchema) -> str:
-        """Returns model name for this table."""
-        # Using table_schema.python_name gives UpperCamelCased names, the old format is kept here.
-        # This also keeps model names more readable and recognizable/linkable with db table names.
+    def get_model_name(self, table_schema: DatasetTableSchema | Table | PhysicalTable) -> str:
+        """Use the logical table/projection ID for the Django model name."""
         return to_snake_case(table_schema.id)
 
-    def get_app_label(self, schema: DatasetSchema) -> str:
-        """Construct the versioned app_label.
+    def get_app_label(self, schema: GraphDataset) -> str:
+        """Use the active version locally and the target dataset's default version."""
+        version = self._current_version if schema.id == self.schema.id else schema.default_version
+        return f"{schema.id}_{version}"
 
-        In case of relations, this will use the _current_version if the dataset matches,
-        otherwise we use the default version of the target dataset.
-        """
-        if schema == self.schema:
-            return f"{schema.id}_{self._current_version}"
-        else:
-            return f"{schema.id}_{schema.default_version}"
+    def _field_class(self, type_: str, format_: str | None = None) -> type[models.Field]:
+        """Resolve a schema type or format to its Django field class."""
+        return django_field_class(format_ or type_)
 
-    def _model_field_factory(
-        self, field: DatasetFieldSchema, *, use_fk_fields: bool
-    ) -> models.Field:
-        """Construct the Django model field for a schema field."""
-        if field.relation:
-            if use_fk_fields:
-                return self._fk_field_factory(field)
-            return self._basic_relation_field_factory(field)
-        elif field.nm_relation:
-            return self._nm_field_factory(field)
-        else:
-            return self._basic_field_factory(field)
-
-    def _basic_relation_field_factory(self, field: DatasetFieldSchema) -> models.Field:
-        """Construct a non-relational field for a schema 1:N relation.
-
-        This is intended for scenarios like migrations, where we want to create/alter
-        the underlying database column (with the schema-defined `db_column`, typically
-        with an `_id` suffix) but we do not require an actual database FK constraint.
-        """
-        try:
-            field_cls = self._get_model_field_class(field)
-        except RuntimeError:
-            # Composite relations can be modeled as an object. In that case, use
-            # the first identifier field of the related table for type derivation.
-            if field.related_table is None:
-                raise
-            target_id_field = field.related_table.identifier_fields[0]
-            field_cls = self._get_model_field_class(target_id_field)
-
-        return field_cls(**self._get_basic_kwargs(field))
-
-    def _get_model_field_class(self, field: DatasetFieldSchema) -> type[models.Field]:
-        type_ = field.type
-        # reduce amsterdam schema refs to their fragment
-        # only relevant for `/definitions/id` types atm.
-        if type_.startswith(settings.SCHEMA_DEFS_URL):
-            type_ = urlparse(type_).fragment
-
-        try:
-            return JSON_TYPE_TO_DJANGO[field.format or type_]
-        except KeyError as e:
-            raise RuntimeError(
-                f"Field '{field.qualified_id}' has unsupported type: {type_}."
-            ) from e
-
-    def _get_basic_kwargs(self, field: DatasetFieldSchema) -> dict:
-        """Common model field kwargs for all field types."""
-        kwargs = {
-            "primary_key": field.is_primary,
-            "verbose_name": field.title,
-            "help_text": field.description or "",  # also used by OpenAPI spec
-            "db_column": field.db_name if field.db_name != field.python_name else None,
-            # Escape percentage signs on comments to prevent issues with migrations
-            "db_comment": field.description.replace("%", "%%") if field.description else None,
+    def _column_field(self, table: PhysicalTable, column: Column, use_fk: bool) -> models.Field:
+        """Translate a planned physical column into a Django field."""
+        source = column.field
+        description = source.description if source is not None else None
+        attribute = column_attribute(table, column)
+        kwargs: dict[str, Any] = {
+            "primary_key": column.primary,
+            "verbose_name": source.title if source is not None else None,
+            "help_text": description or "",
+            "db_column": column.name if column.name != attribute else None,
+            # Escape percent signs because Django's migration handling treats them specially.
+            "db_comment": description.replace("%", "%%") if description else None,
         }
-
-        if not field.is_primary and field.nm_relation is None:
-            # Primary can not be Null
-            kwargs["null"] = not field.required
-
-        return kwargs
-
-    def _basic_field_factory(self, field: DatasetFieldSchema) -> models.Field:
-        """Construct a Django model field for a basic field type."""
-        field_cls = self._get_model_field_class(field)
-        kwargs = self._get_basic_kwargs(field)
-
-        if issubclass(field_cls, ArrayField):
-            # Array field
-            item_type = field.get("entity", {}).get("type", "string")
-            kwargs["base_field"] = JSON_TYPE_TO_DJANGO[item_type]()
-
-        if issubclass(field_cls, gis_models.GeometryField):
-            # Geometry field specials
+        if not column.primary:
+            kwargs["null"] = not column.required
+        relation = next((rel for rel in table.relationships if rel.column == column.name), None)
+        if relation is not None and use_fk:
+            return self._foreign_key(table, column, relation, kwargs)
+        if column.autoincrement:
+            cls = models.AutoField
+        else:
+            cls = django_field_class(django_type_key(column, use_fk))
+        if issubclass(cls, ArrayField):
+            kwargs["base_field"] = models.CharField()
+        if issubclass(cls, models.GeometryField):
+            if source is None or not source.is_geo:
+                raise ValueError(f"Missing geometry origin for {table.id}.{column.name}.")
             kwargs.update(
-                {
-                    "srid": field.srid,
-                    "dim": (3 if field.srid in SRID_3D else 2),
-                    "geography": False,
-                    "db_index": True,
-                }
+                **geometry_options(source),
+                geography=False,
+                db_index=True,
+                spatial_index=True,
             )
+        return cls(**kwargs)
 
-        return field_cls(**kwargs)
-
-    def _fk_field_factory(self, field: DatasetFieldSchema) -> models.ForeignKey:
-        """Generate a Django ForeignKey field for a schema 1N relation field.
-
-        This also takes composite-key relations into account,
-        and "loose relations" where the field only references
-        one part of the composite relation
-        """
-        to_field = self._get_fk_to_field(field)
-        kwargs = {
-            "to": (
-                f"{self.get_app_label(field.related_table.dataset)}."
-                f"{self.get_model_name(field.related_table)}"
-            ),
-            **self._get_basic_kwargs(field),
-            "on_delete": models.CASCADE if field.required else models.SET_NULL,
-            "db_column": field.db_name,
-            "db_constraint": False,  # don't enforce on database, not feasible for many datasets.
-            "related_name": self._get_fk_related_name(field),
-        }
-
-        if field.is_composite_key:
-            # Make it easier to recognize the keys, e.g. in ``manage.py dump_models``.
-            # For the most part, this is a tagging interface class.
-            field_cls = CompositeForeignKeyField
-            kwargs["to_fields"] = [field.python_name for field in field.related_fields]
-        elif field.is_primary:
-            # A primary key with a relation is typically a OneToOneField.
-            # For a field named "id", using db_column="id" will work to retrieve the field there.
-            # Internally, Django will still add an "id_id" field to the model to access the
-            # raw value.
-            field_cls = models.OneToOneField
-            kwargs["primary_key"] = (
-                True  # Note Django will use an INNER JOIN to retrieve the model.
-            )
-            # Not using 'kwargs["parent_link"] = True', as model inheritance is not used here.
-        elif field.is_loose_relation or to_field:
-            # Points to the first part of a composite key (e.g. "identificatie").
-            field_cls = LooseRelationField
-            kwargs["to_field"] = to_field.python_name
-        else:
-            field_cls = models.ForeignKey
-
-        return field_cls(**kwargs)
-
-    def _get_fk_related_name(self, field: DatasetFieldSchema) -> str:
-        """Determine the name of the backwards relationship.
-
-        If the linked table describes the other end of the relationship,
-        this field will also be included in the model.
-        """
-        parent_table = field.table
-        if parent_table.is_nested_table:
-            # Won't ever show related name for internal tables
-            return to_snake_case(parent_table["originalID"])
-        elif parent_table.is_through_table:
-            app_label = self.get_app_label(self.schema)
-            # This provides a reverse-link from each FK in the M2M table to the linked tables,
-            # allowing to walk *inside* the M2M table instead of over it.
-            # For debugging purposes these names are clarified depending on what direction
-            # the key takes.
-            m2m_field = parent_table.parent_table_field
-            through_fields = parent_table["throughFields"]
-            if field.name == through_fields[0]:
-                # First model, can resemble the original field name,
-                return f"{app_label}_rev_m2m_{to_snake_case(m2m_field.name)}"
-            elif field.name == through_fields[1]:
-                # Second model, can resemble the reverse name if it exists.
-                m2m_reverse_name = m2m_field.reverse_relation
-                if m2m_reverse_name is not None:
-                    # As the field exists on the second model,
-                    # let the reverse relation also reflect that.
-                    return f"{app_label}_rev_m2m_{to_snake_case(m2m_reverse_name.id)}"
-
-            # By default, create something unique and recognizable.
-            # The "m2m" would be snake_cased as m_2_m, so it's added afterwards.
-            # The parent table ID already has the main field name included, but for tables
-            # with a self-reference, the field is still added to guarantee uniqueness.
-            return f"{app_label}_rev_m2m_" + to_snake_case(f"{parent_table.id}_via_{field.id}")
-        elif (additional_relation := field.reverse_relation) is not None:
-            # The relation is described by the other table, return it
-            return additional_relation.id
-        else:
-            # Hide it as relation.
-            # Note that for M2M relations, Django will replace this with "_tablename_fieldname_+",
-            # as Django still uses the backwards relation internally.
-            return "+"
-
-    def _get_fk_to_field(self, field: DatasetFieldSchema) -> DatasetFieldSchema | None:
-        """Determine the "to_field" for the foreign key.
-
-        This returns a value when the relation doesn't point to the targets's primary key,
-        hence the "to_field" parameter is needed.
-
-        The current implementation only works for the right-side of N-M relations at the moment,
-        other relation types are still created as a loose relation field.
-        """
-        if (
-            # HACK: This complicated logic is needed because self.field.is_loose_relation
-            # has very mixed-up logic that handles things which the callers should have handled.
-            # This makes it impossible to determine whether a through-table has loose relations.
-            # Solving that turns out to be really complex and bring up more issues. However,
-            # reading the NM-field does work, so at least one side of the relation can be fixed.
-            (nm_field := field.table.parent_table_field) is not None
-            and nm_field.is_loose_relation
-            and field.id == field.table["throughFields"][1]
-        ):
-            # A FK in the through table might actually be a partial composite key.
-            # When this is the case, make sure the to_field points to the right field.
-            target_fields = nm_field.related_fields
-
-            if target_fields[0].id != "id" and not target_fields[0].is_primary:
-                return target_fields[0]
-        elif field.is_loose_relation:
-            # Loose relation points to the first field of a composite foreign key
-            return field.related_table.identifier_fields[0]
-
-        return None
-
-    def _nm_field_factory(self, field: DatasetFieldSchema) -> models.ManyToManyField:
-        """Generate a Django ManyToManyField for the NM-relation.
-
-        NOTE: this still generates a regular M2M relation for "loose m2m relations".
-        """
-        # TODO: this doesn't really take loose relations into account.
-        # In practice, the schematools still has 2 regular foreignkey pairs,
-        # # but also includes subfields for the composite key field.
-        field_cls = (
-            LooseRelationManyToManyField if field.is_loose_relation else models.ManyToManyField
+    def _foreign_key(
+        self, table: PhysicalTable, column: Column, relation: Relationship, kwargs: dict
+    ) -> models.Field:
+        """Create ORM navigation for a planned relation without a database FK constraint."""
+        kwargs.update(
+            to=f"{self.get_app_label(relation.target.dataset)}.{self.get_model_name(relation.target)}",
+            on_delete=models.CASCADE if column.required else models.SET_NULL,
+            db_column=column.name,
+            # ORM navigation does not imply a deployed database constraint.
+            db_constraint=False,
+            related_name=self._reverse_name(table, column, relation),
         )
-        through_table = field.through_table
-        through_fields = [f.python_name for f in through_table.through_fields]
-
-        if (additional_relation := field.reverse_relation) is not None:
-            # The relation is described by the other table, return it
-            related_name = additional_relation.id
+        if not column.primary:
+            kwargs["db_index"] = True
+        if column.type == "object" and relation.target.has_composite_key:
+            # Target the authored identifier components rather than the row key.
+            kwargs["to_fields"] = [_attribute(field) for field in relation.target_fields]
+            cls = CompositeForeignKeyField
+        elif column.primary:
+            cls = models.OneToOneField
+        elif relation.loose:
+            cls = LooseRelationField
+            # A loose relation addresses one component of the target identifier.
+            kwargs["to_field"] = _attribute(relation.target_fields[0])
         else:
-            # Default: give it a name, but hide it as relation.
-            # This becomes the models.ManyToManyRel field on the target model.
-            related_name = f"rev_{field.table.python_name}_{field.python_name}+"
+            cls = models.ForeignKey
+        return cls(**kwargs)
 
-        kwargs = {
-            "to": (
-                f"{self.get_app_label(field.related_table.dataset)}."
-                f"{self.get_model_name(field.related_table)}"
-            ),
-            **self._get_basic_kwargs(field),
-            "related_name": related_name,
-            "through": (
-                f"{self.get_app_label(through_table.dataset)}.{self.get_model_name(through_table)}"
-            ),
-            "through_fields": through_fields,
-        }
+    def _reverse_name(self, table: PhysicalTable, column: Column, relation: Relationship) -> str:
+        """Choose the reverse accessor for authored, nested, and through-table relations."""
+        field = table.origin.field
+        if table.origin.purpose != "authored" and field is None:
+            raise ValueError(f"Generated projection {table.id!r} has no field origin.")
+        if table.origin.purpose == "nested":
+            if field is None:
+                raise ValueError(f"Nested projection {table.id!r} has no field origin.")
+            return to_snake_case(field.id)
+        if table.origin.purpose == "through":
+            if field is None:
+                raise ValueError(f"Through projection {table.id!r} has no field origin.")
+            # Each end of a generated through table needs a distinct reverse accessor.
+            prefix = f"{to_snake_case(self.schema.id)}_rev_m2m_"
+            if relation.side == "source":
+                return prefix + to_snake_case(field.id)
+            if field.reverse_relation is not None:
+                return prefix + to_snake_case(field.reverse_relation.id)
+            # Include both IDs to avoid collisions, including for self-relations.
+            return prefix + to_snake_case(f"{table.id}_via_{field.id}")
+        source = column.field
+        if source is None:
+            raise ValueError(f"Relation column {column.name!r} has no field origin.")
+        # '+' suppresses the public reverse accessor; Django still tracks the relation.
+        return (
+            to_snake_case(source.reverse_relation.id)
+            if source.reverse_relation is not None
+            else "+"
+        )
 
-        return field_cls(**kwargs)
+    def _many_to_many(self, field: Field) -> models.ManyToManyField:
+        """Build an ORM many-to-many field backed by the layout's through projection."""
+        through = self.layout.table(
+            self.schema.id, self._current_version, f"{field.table.id}_{field.id}"
+        )
+        target = field.related_table
+        if target is None:
+            raise ValueError(f"Relation {field.id!r} has no target.")
+        reverse = field.reverse_relation
+        related_name = (
+            to_snake_case(reverse.id)
+            if reverse is not None
+            else f"rev_{field.table.id}_{_attribute(field)}+"
+        )
+        cls = LooseRelationManyToManyField if field.is_loose_relation else models.ManyToManyField
+        result = cls(
+            f"{self.get_app_label(target.dataset)}.{self.get_model_name(target)}",
+            related_name=related_name,
+            through=f"{self.get_app_label(self.schema)}.{self.get_model_name(through)}",
+            through_fields=[
+                column_attribute(through, through.column(rel.column))
+                for rel in through.relationships
+            ],
+        )
+        setattr(result, "field_schema", field)  # noqa: B010
+        return result
 
 
-# Below functions are solely used in tests to create mocks.
+def _get_mock_fields(table: PhysicalTable) -> dict[str, BaseDeclaration]:
+    """Create Factory Boy declarations for the columns in a physical table.
+
+    Join-encoded row keys are derived from identifier attributes, while relation
+    values are left for the mock-data relation pass.
+    """
+    from .faker import get_field_factory
+
+    fields = {}
+    for column in table.columns:
+        attribute = column_attribute(table, column)
+        if column.primary and column.encoding == "join":
+            parts = tuple(_attribute(field) for field in table.origin.table.identifier_fields)
+            fields[attribute] = LazyAttribute(
+                lambda obj, parts=parts: ".".join(str(getattr(obj, name)) for name in parts)
+            )
+            continue
+        relation = any(rel.column == column.name for rel in table.relationships)
+        fields[attribute] = get_field_factory(
+            column, autoincrement=column.primary, relation=relation
+        )
+    return fields
 
 
 def schema_model_mockers_factory(
-    dataset: Dataset,
+    dataset: Dataset | GraphDataset,
     tables: Collection[str] | None = None,
     base_app_name: str | None = None,
+    *,
+    layout: Layout | None = None,
 ) -> list[type[DynamicModelMocker]]:
-    """Generate Django model mockers from the data of the schema."""
+    """Build mocker classes for all projections in the dataset's default version.
+
+    ``tables`` optionally filters the resulting classes by projection ID.
+    """
+    factory = DjangoModelFactory(
+        dataset, base_app_name=base_app_name or "dso_api.dynamic_api", layout=layout
+    )
     return [
-        model_mocker_factory(dataset=dataset, table_schema=table, base_app_name=base_app_name)
-        for table in dataset.schema.get_all_tables(include_nested=True, include_through=True)
+        _mocker(factory, table)
+        for table in factory.layout.version(
+            factory.schema.id, factory.schema.default_version
+        ).values()
         if tables is None or table.id in tables
     ]
 
 
-def _get_mock_fields(table_schema: DatasetTableSchema) -> dict[str, BaseDeclaration]:
-    """
-    Generate all fields for the mocked model. M2M relations, nested tables, temporal fields and
-    schema are skipped. Primary fields are auto incremented. Relations are set to None, since we
-    use the relate_mock_data step to construct the relations between datasets.
-    """
-    # delayed import so Faker/shapely etc are not loaded for every application,
-    # but only when mocker functionality is used.
-    from .faker import get_field_factory
-
-    fields = {}
-    for field in table_schema.get_fields(include_subfields=True):
-        type_ = field.type
-        # skip schema field for now
-        if type_.endswith("definitions/schema"):
-            continue
-        # skip nested tables and fields that are only added for temporality
-        if field.is_nested_table or field.is_temporal_range:
-            continue
-        # Skip m2m relations for now
-        if field.nm_relation is not None:
-            continue
-
-        # Some autogenerated schemas already have an `autoincrement` type.
-        if field.is_primary and not field.data["type"].endswith("autoincrement"):
-            field["type"] += "/autoincrement"
-
-        # Add a None faker for relations, since this will be filled using the relate step
-        if field.relation is not None:
-            field["faker"] = "nuller"
-
-        # Generate attribute name of the mocker class, fix if needed.
-        field_name = field.python_name
-        fields[field_name] = get_field_factory(field)
-
-    return fields
-
-
 def model_mocker_factory(
-    dataset: Dataset, table_schema: DatasetTableSchema, base_app_name: str | None = None
+    dataset: Dataset | GraphDataset,
+    table_schema: DatasetTableSchema | Table | PhysicalTable,
+    base_app_name: str | None = None,
+    *,
+    layout: Layout | None = None,
 ) -> type[DynamicModelMocker]:
-    """Generate a Django model mocker class from a JSON Schema definition."""
-    dataset_schema = dataset.schema
-    app_label = f"{dataset_schema.id}_{dataset_schema.default_version}"
-    base_app_name = base_app_name or "dso_api.dynamic_api"
-
-    # Bootstrap for the DjangoModelFactory.build_model() is implemented in the DynamicRouter, so
-    # on startup of the DSO-API. We have no desire to bootstrap the DynamicModelMocker for DSO
-    # runtime, just in the test suite and in the relevant management commands. As the
-    # DynamicModelMocker wraps around the DynamicModel, we must initiate it here to feed to the
-    # DjangoModelFactory=Meta class:
-    # https://factoryboy.readthedocs.io/en/stable/orms.html#the-djangomodelfactory-subclass.
-    # register the model.
-    factory = DjangoModelFactory(dataset)
-    factory.build_model(table_schema)
-
-    # Generate fields
-    fields = _get_mock_fields(table_schema)
-
-    # Generate Meta part
-    meta_cls = type(
-        "Meta",
-        (),
-        {
-            "model": f"{app_label}.{factory.get_model_name(table_schema)}",
-            "database": "default",
-        },
+    """Register a table's Django model and return its Factory Boy mocker class."""
+    factory = DjangoModelFactory(
+        dataset, base_app_name=base_app_name or "dso_api.dynamic_api", layout=layout
     )
+    table = factory.layout.table(
+        factory.schema.id, factory.schema.default_version, table_schema.id
+    )
+    return _mocker(factory, table)
 
-    # The `Params` class in an inner class on the mocker,
-    # it is needed during lazy evaluation, to provide schema information
-    # during the mocking process.
-    params_cls = type("Params", (), {"table_schema": table_schema})
 
+def _mocker(factory: DjangoModelFactory, table: PhysicalTable) -> type[DynamicModelMocker]:
+    model = factory.build_model(table)
+    meta = type("Meta", (), {"model": model, "database": "default"})
     return type(
-        f"{factory.get_model_name(table_schema)}_factory",
+        f"{factory.get_model_name(table)}_factory",
         (DynamicModelMocker,),
         {
-            **fields,
-            "Meta": meta_cls,
-            "Params": params_cls,
+            **_get_mock_fields(table),
+            "Meta": meta,
             "__module__": "schematools.contrib.django.factories",
         },
     )
