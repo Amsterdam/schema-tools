@@ -6,11 +6,16 @@ from typing import Any, cast
 
 from django.contrib.gis.db import models
 from django.contrib.postgres.fields import ArrayField
-from django.db.models import CheckConstraint, Q
 from django.db.models.base import ModelBase
 
 from schematools.contrib.django import app_config, factories
-from schematools.contrib.django.factories import JSON_TYPE_TO_DJANGO
+from schematools.contrib.django.layout_adapter import (
+    array_item_type,
+    django_field_class,
+    django_type_key,
+    geometry_options,
+    slash_constraints,
+)
 from schematools.contrib.django.models import (
     CompositeForeignKeyField,
     DynamicModel,
@@ -82,16 +87,8 @@ class GraphModelFactory:
             field = self._column_field(physical, column, version, use_fk_fields)
             field.name = attribute
             fields[attribute] = field
-        constraints = []
         constraint_binding = self.layout.representative(physical)
-        for item in physical.constraints:
-            if item.binding == constraint_binding:
-                attribute = column_attribute(physical, physical.column(item.column))
-                constraints.append(
-                    CheckConstraint(
-                        condition=~Q(**{f"{attribute}__contains": "/"}), name=item.name
-                    )
-                )
+        constraints = slash_constraints(self.layout, constraint_binding, column_attribute)
         meta = type(
             "Meta",
             (),
@@ -157,26 +154,15 @@ class GraphModelFactory:
         relation = column.relationship
         if relation is not None and use_fk:
             return self._foreign_key(table, column, relation, version, kwargs)
-        storage = column.storage_type(use_fk_fields=use_fk)
-        try:
-            cls = JSON_TYPE_TO_DJANGO[storage.kind]
-        except KeyError as exc:
-            raise RuntimeError(
-                f"Unsupported type {storage.kind!r} for {table.name}.{column.name}."
-            ) from exc
+        cls = django_field_class(django_type_key(column, use_fk))
         if issubclass(cls, ArrayField):
-            item_type = column.array_item_type
-            try:
-                item_cls = JSON_TYPE_TO_DJANGO[item_type]
-            except KeyError as exc:
-                raise RuntimeError(
-                    f"Unsupported array item type {item_type!r} for {table.name}.{column.name}."
-                ) from exc
-            kwargs["base_field"] = item_cls()
+            kwargs["base_field"] = django_field_class(array_item_type(column))()
         if issubclass(cls, models.GeometryField):
+            source = column.field
+            if source is None or not source.is_geo:
+                raise ValueError(f"Missing geometry origin for {table.name}.{column.name}.")
             kwargs.update(
-                srid=storage.srid,
-                dim=storage.dimension,
+                **geometry_options(source),
                 geography=False,
                 db_index=True,
             )
