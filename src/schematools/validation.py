@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import partial, wraps
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urlparse
 
 from schematools import MAX_TABLE_NAME_LENGTH
@@ -940,6 +940,23 @@ def validate_dataset(
             )
 
     return dataset_errors
+
+
+def validate_dataset_version_set(previous: Any, current: Any) -> list[str]:
+    """Prevent replacing dataset versions by requiring additions and removals separately."""
+    previous_versions = set(previous.get("versions", {}))
+    current_versions = set(current.get("versions", {}))
+    added = sorted(current_versions - previous_versions)
+    removed = sorted(previous_versions - current_versions)
+    if added and removed:
+        dataset_id = current.get("id", previous.get("id", ""))
+        return [
+            (
+                f"Dataset '{dataset_id}' cannot add and remove dataset versions in the same "
+                f"change (removed: {', '.join(removed)}; added: {', '.join(added)})."
+            )
+        ]
+    return []
 
 
 def validate_dataset_versions_version(id: str, previous: dict, current: dict) -> list[str]:

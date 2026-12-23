@@ -330,7 +330,9 @@ def _generated(
                 if composite:
                     columns.extend(
                         Column(
-                            to_snake_case(f"{shortname}_{child.id}"),
+                            to_snake_case(
+                                f"{shortname}_{child.shortname if side == 'target' else child.id}"
+                            ),
                             child.type,
                             Origin(table, child, (id_, child.id), f"through-{side}-part"),
                         )

@@ -72,6 +72,17 @@ or **Database views**.
 A **Database view** whose results are stored and updated through refreshes rather
 than recomputed on each read.
 
+**Binding**:
+The association between a **[Dataset version](DOMAIN-GLOSSARY.md#definitions)**
+and the **Database table** storing one of its table projections. Multiple
+**Bindings** can refer to the same **Database table**.
+
+**Origin**:
+The **[Schema definition](DOMAIN-GLOSSARY.md#definitions)** represented by a
+**Database table** or **Database column**. It identifies the authored
+**[Table](DOMAIN-GLOSSARY.md#definitions)** and, where applicable, the
+**[Field](DOMAIN-GLOSSARY.md#definitions)** from which the storage object derives.
+
 ### Table management
 
 **Table creation**:

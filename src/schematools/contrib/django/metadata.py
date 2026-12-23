@@ -16,6 +16,9 @@ from django.core.management import BaseCommand, call_command
 from django.db import transaction
 from more_ds.network.url import URL
 
+from schematools.contrib.django.management.commands.create_tables import create_tables
+from schematools.contrib.django.management.commands.create_views import create_views, plan_views
+from schematools.contrib.django.management.commands.migration_helpers import execute_table_changes
 from schematools.contrib.django.models import (
     Dataset,
     DatasetField,
@@ -210,18 +213,11 @@ def _select_sources(options: Mapping[str, Any]) -> dict[str, tuple[JsonGraphRepo
 
     root = Path(schema_directory).resolve()
     repository = JsonGraphRepository(root)
-    return {
-        dataset_id: (repository, dataset_id) for dataset_id in repository.dataset_sources()
-    }
+    return {dataset_id: (repository, dataset_id) for dataset_id in repository.dataset_sources()}
 
 
 def import_graph(command: BaseCommand, options: Mapping[str, Any]) -> None:
     """Check every selected change first so conflicts can't leave a partial import."""
-    from schematools.contrib.django.management.commands.create_tables import create_tables
-    from schematools.contrib.django.management.commands.migration_helpers import (
-        execute_table_changes,
-    )
-
     selected = _select_sources(options)
     current = {row.name: row for row in Dataset.objects.all()}
     table_options = TableOptions(
@@ -240,22 +236,27 @@ def import_graph(command: BaseCommand, options: Mapping[str, Any]) -> None:
     catalogs = {}
     plan = []
     selections = {}
+    sidecar_sql = {}
+    enabled = {}
     for repository, dataset_id in dict.fromkeys(selected.values()):
         graph = repository.materialize()
         if repository not in layouts:
             graphs[repository] = graph
             layouts[repository] = plan_layout(graph)
             catalogs[repository] = project_graph(graph)
-        selections.setdefault(repository, set()).add(dataset_id)
-        plan.append(
-            _prepare_dataset(
-                graph,
-                layouts[repository],
-                dataset_id,
-                repository.dataset_sources()[dataset_id],
-                catalogs[repository].datasets[dataset_id],
-                current.get(to_snake_case(dataset_id)),
-            )
+        selections.setdefault(repository, []).append(dataset_id)
+        prepared = _prepare_dataset(
+            graph,
+            layouts[repository],
+            dataset_id,
+            repository.dataset_sources()[dataset_id],
+            catalogs[repository].datasets[dataset_id],
+            current.get(to_snake_case(dataset_id)),
+        )
+        plan.append(prepared)
+        sidecar_sql.setdefault(repository, {})[dataset_id] = prepared.values["view_data"]
+        enabled.setdefault(repository, {})[dataset_id] = (
+            prepared.existing.enable_db if prepared.existing is not None else True
         )
     names = [prepared.name for prepared in plan]
     if len(set(names)) != len(names):
@@ -276,6 +277,18 @@ def import_graph(command: BaseCommand, options: Mapping[str, Any]) -> None:
         )
         for repository, dataset_ids in selections.items()
     ]
+    view_plans = []
+    if options["create_views"]:
+        for repository, dataset_ids in selections.items():
+            view_plans.extend(
+                plan_views(
+                    graphs[repository],
+                    layouts[repository],
+                    sidecar_sql[repository],
+                    dataset_ids,
+                    enabled[repository],
+                )
+            )
 
     with transaction.atomic():
         if selected and current:
@@ -300,6 +313,8 @@ def import_graph(command: BaseCommand, options: Mapping[str, Any]) -> None:
             execute_table_changes(command, table_plan)
         if table_options.create:
             create_tables(command, table_plans, allow_unmanaged=True)
+        if options["create_views"] and plan:
+            create_views(command, view_plans)
 
 
 def _index_catalog_rows(

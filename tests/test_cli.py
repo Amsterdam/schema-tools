@@ -622,6 +622,44 @@ def test_validate_datasets_skips_missing_and_under_development_versions(tmp_path
     assert "Breaking changes detected" not in result.output
 
 
+def test_validate_datasets_rejects_replacing_a_version(tmp_path: Path) -> None:
+    previous_dataset = tmp_path / "previous-dataset.json"
+    current_dataset = tmp_path / "dataset.json"
+    previous_dataset.write_text(
+        json.dumps(
+            {
+                "id": "dataset",
+                "versions": {
+                    "v1": {
+                        "version": "1.0.0",
+                        "status": "stable",
+                        "tables": [],
+                    }
+                },
+            }
+        )
+    )
+    current_dataset.write_text(
+        json.dumps(
+            {
+                "id": "dataset",
+                "versions": {
+                    "v2": {
+                        "version": "2.0.0",
+                        "status": "stable",
+                        "tables": [],
+                    }
+                },
+            }
+        )
+    )
+
+    result = CliRunner().invoke(validate_datasets, [str(current_dataset)])
+
+    assert result.exit_code == 1
+    assert "cannot add and remove dataset versions in the same change" in result.stderr
+
+
 def test_validate_tables_skips_under_development_previous_version(tmp_path: Path) -> None:
     previous_table = tmp_path / "previous-table.json"
     current_table = tmp_path / "table.json"

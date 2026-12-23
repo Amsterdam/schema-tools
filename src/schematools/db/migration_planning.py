@@ -160,6 +160,7 @@ class TablePlanner:
                 origin = physical.origin
                 if (
                     origin.purpose != "authored"
+                    or origin.table.derived_from
                     or origin.table.dataset.id not in comparison.datasets
                     or (self.options.table_id and self.options.table_id != origin.table.id)
                 ):

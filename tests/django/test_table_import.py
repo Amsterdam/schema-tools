@@ -56,13 +56,10 @@ def repository(tmp_path):
     remove_dynamic_models()
 
 
-@pytest.fixture(params=["graph", "legacy"])
-def create_catalog_tables(repository, request):
-    legacy = request.param == "legacy"
-    call_command("import_schemas", repository, migrate_tables=False, create_views=legacy)
+@pytest.fixture
+def create_catalog_tables(repository):
+    call_command("import_schemas", repository, migrate_tables=False)
     command = create_tables.Command(stdout=StringIO(), stderr=StringIO())
-    if legacy:
-        return command, partial(create_tables.create_legacy_tables, command, Dataset.objects.all())
 
     graph = DatabaseGraphRepository().materialize()
     plan = metadata.TablePlanner(None, metadata.TableOptions(migrate=False, create=True)).plan(
@@ -288,8 +285,8 @@ def test_global_metadata_migration_creation_order_and_error_rollback(repository,
         raise IntegrityError("creation failed")
 
     monkeypatch.setattr(metadata.DatasetMetadata, "persist", write)
-    monkeypatch.setattr(migration_helpers, "execute_table_changes", migrate)
-    monkeypatch.setattr(create_tables, "create_tables", fail_creation)
+    monkeypatch.setattr(metadata, "execute_table_changes", migrate)
+    monkeypatch.setattr(metadata, "create_tables", fail_creation)
 
     with pytest.raises(IntegrityError, match="creation failed"):
         call_command("import_schemas", path, beta_path, create_tables=True)
@@ -348,9 +345,7 @@ def test_new_table_major_preserves_shared_version_storage(repository):
 
     with connection.cursor() as cursor:
         cursor.execute("INSERT INTO alpha_source_v1 (id) VALUES ('preserved')")
-        cursor.execute(
-            "INSERT INTO alpha_source_nested_items_v1 (parent_id) VALUES ('preserved')"
-        )
+        cursor.execute("INSERT INTO alpha_source_nested_items_v1 (parent_id) VALUES ('preserved')")
 
     data["versions"]["v2"]["tables"][0]["version"] = "2.0.0"
     data["versions"]["v2"]["tables"][0]["status"] = "under_development"
