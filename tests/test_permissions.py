@@ -7,7 +7,6 @@ from psycopg.errors import DuplicateObject
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 
-from schematools.importer.ndjson import NDJSONImporter
 from schematools.permissions.db import (
     apply_profile_permissions,
     apply_schema_and_profile_permissions,
@@ -28,6 +27,10 @@ def gebieden_profiles(profile_loader) -> list[ProfileSchema]:
 
 
 class TestReadPermissions:
+    @pytest.fixture(autouse=True)
+    def _table_factory(self, create_schema_tables):
+        self.create_schema_tables = create_schema_tables
+
     def test_auto_permissions(self, engine, gebieden_schema_auth, gebieden_profiles, dbsession):
         """
         Prove that roles are automatically created for each scope in the schema
@@ -35,9 +38,7 @@ class TestReadPermissions:
         LEVEL/B --> scope_level_b
         LEVEL/C --> scope_level_c
         """
-        importer = NDJSONImporter(gebieden_schema_auth, engine)
-        importer.generate_db_objects("bouwblokken", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("buurten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(gebieden_schema_auth)
 
         # Apply the permissions from Schema and Profiles.
         apply_schema_and_profile_permissions(
@@ -96,10 +97,7 @@ class TestReadPermissions:
         all_profiles = profile_loader.get_all_profiles()
 
         for schema in all_schemas.values():
-            importer = NDJSONImporter(schema, engine)
-            for table in schema.get_tables(include_nested=True, include_through=True):
-                importer.generate_db_objects(table.id, truncate=True, ind_extra_index=False)
-                importer.generate_db_objects(table.id, truncate=True, ind_extra_index=False)
+            self.create_schema_tables(schema)
 
         # Apply the permissions from profiles alone.
         with (
@@ -143,9 +141,7 @@ class TestReadPermissions:
         Using Scope objects in the scopes/HARRY folder on dataset, table, and field level.
         Ensure we can still use auth strings in the same schema.
         """
-        importer = NDJSONImporter(gebieden_schema_scopes, engine)
-        importer.generate_db_objects("bouwblokken", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("buurten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(gebieden_schema_scopes)
 
         # Apply the permissions from Schema and Profiles.
         apply_schema_and_profile_permissions(
@@ -171,8 +167,7 @@ class TestReadPermissions:
         )
 
     def test_nm_relations_permissions(self, engine, kadastraleobjecten_schema, dbsession, caplog):
-        importer = NDJSONImporter(kadastraleobjecten_schema, engine)
-        importer.generate_db_objects("kadastraleobjecten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(kadastraleobjecten_schema)
 
         # Setup schema and profile
         # This schema has auth on dataset level, not on table
@@ -262,9 +257,7 @@ class TestReadPermissions:
 
     def test_brk_permissions(self, engine, brk_schema_without_bag_relations, dbsession, caplog):
         """Prove that a dataset with many nested tables get the proper permissions."""
-        importer = NDJSONImporter(brk_schema_without_bag_relations, engine)
-        for table in brk_schema_without_bag_relations.get_tables():
-            importer.generate_db_objects(table.id, truncate=True, ind_extra_index=False)
+        self.create_schema_tables(brk_schema_without_bag_relations)
 
         # Setup schema and profile
         # This schema has auth on dataset level, not on table
@@ -352,9 +345,7 @@ class TestReadPermissions:
         Prove that the default auth scope is "OPENBAAR".
         """
 
-        importer = NDJSONImporter(afval_schema, engine)
-        importer.generate_db_objects("containers", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("clusters", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(afval_schema)
 
         # Create postgres roles
         _create_role(engine, "openbaar")
@@ -413,9 +404,7 @@ class TestReadPermissions:
         * Een user met scope LEVEL/C mag veld beginGeldigheid zien.
         """
 
-        importer = NDJSONImporter(gebieden_schema_auth, engine)
-        importer.generate_db_objects("bouwblokken", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("buurten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(gebieden_schema_auth)
 
         # Create postgres roles
         test_roles = ["level_a", "level_b", "level_c"]
@@ -475,19 +464,7 @@ class TestReadPermissions:
         """Ensure that permissions are applied to both stable and experimental versions
         of a dataset."""
         dataset = schema_loader.get_dataset_from_file("auth_on_multiple_versions.json")
-        importer = NDJSONImporter(dataset, engine)
-        importer.generate_db_objects(
-            "productiontable",
-            truncate=True,
-            ind_tables=True,
-            ind_extra_index=False,
-        )
-        importer.generate_db_objects(
-            "experimentaltable",
-            truncate=True,
-            ind_tables=True,
-            ind_extra_index=False,
-        )
+        self.create_schema_tables(dataset)
 
         _create_role(engine, "scope_fp_mdw")
         _create_role(engine, "write_dataset")
@@ -515,9 +492,7 @@ class TestReadPermissions:
           behalve beginGeldigheid.
         * Een user met scope LEVEL/C1 of LEVEL/B2 mag veld beginGeldigheid zien.
         """
-        importer = NDJSONImporter(gebieden_schema_auth_list, engine)
-        importer.generate_db_objects("bouwblokken", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("buurten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(gebieden_schema_auth_list)
 
         # Create postgres roles
         test_roles = [
@@ -723,9 +698,7 @@ class TestReadPermissions:
         'scope_level_a', 'scope_level_b', en 'scope_level_c;
         """
 
-        importer = NDJSONImporter(gebieden_schema_auth, engine)
-        importer.generate_db_objects("bouwblokken", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("buurten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(gebieden_schema_auth)
 
         # These tests commented out due to: Error when trying to teardown test databases
         # Roles may still exist from previous test run. Uncomment when fixed:
@@ -839,16 +812,10 @@ class TestReadPermissions:
         """
 
         # dataset 1: gebieden
-        importer = NDJSONImporter(gebieden_schema_auth, engine)
-        importer.generate_db_objects("bouwblokken", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("buurten", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("wijken", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(gebieden_schema_auth)
 
         # dataset 2: meetbouten
-        importer = NDJSONImporter(meetbouten_schema, engine)
-        importer.generate_db_objects("meetbouten", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("metingen", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("referentiepunten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(meetbouten_schema)
 
         # Apply the permissions to gebieden
         apply_schema_and_profile_permissions(engine, gebieden_schema_auth, None, create_roles=True)
@@ -882,8 +849,7 @@ class TestReadPermissions:
         Prove that table, and field permissions are set on the shortnamed field.
         """
 
-        importer = NDJSONImporter(hr_schema_auth, engine)
-        importer.generate_db_objects("sbiactiviteiten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(hr_schema_auth)
 
         # Setup schema and profile
         ams_schema = {hr_schema_auth.id: hr_schema_auth}
@@ -934,15 +900,17 @@ class TestReadPermissions:
 
 
 class TestWritePermissions:
+    @pytest.fixture(autouse=True)
+    def _table_factory(self, create_schema_tables):
+        self.create_schema_tables = create_schema_tables
+
     def test_dataset_write_role(self, engine, gebieden_schema_auth, dbsession):
         """
         Prove that a write role with name write_{dataset.id} is created with DML rights
         Check INSERT, UPDATE, DELETE, TRUNCATE permissions
         Check that for SELECT permissions you need an additional scope role.
         """
-        importer = NDJSONImporter(gebieden_schema_auth, engine)
-        importer.generate_db_objects("bouwblokken", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("buurten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(gebieden_schema_auth)
 
         # Setup schema
         ams_schema = {gebieden_schema_auth.id: gebieden_schema_auth}
@@ -1016,11 +984,8 @@ class TestWritePermissions:
         dataset tables.
         """
 
-        importer = NDJSONImporter(parkeervakken_schema, engine)
-        importer.generate_db_objects("parkeervakken", truncate=True, ind_extra_index=False)
-        importer = NDJSONImporter(afval_schema, engine)
-        importer.generate_db_objects("containers", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("clusters", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(parkeervakken_schema)
+        self.create_schema_tables(afval_schema)
 
         # Setup schema and profile
         ams_schema = {afval_schema.id: afval_schema, parkeervakken_schema.id: parkeervakken_schema}
@@ -1068,8 +1033,7 @@ class TestWritePermissions:
         """
         Prove that table, and field permissions are set on the shortnamed field.
         """
-        importer = NDJSONImporter(hr_schema_auth, engine)
-        importer.generate_db_objects("sbiactiviteiten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(hr_schema_auth)
 
         # Setup schema and profile
         ams_schema = {hr_schema_auth.id: hr_schema_auth}
@@ -1091,10 +1055,7 @@ class TestWritePermissions:
         Prove that additional grants can be set using the extra argument.
         """
 
-        importer = NDJSONImporter(meetbouten_schema, engine)
-        importer.generate_db_objects("meetbouten", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("metingen", truncate=True, ind_extra_index=False)
-        importer.generate_db_objects("referentiepunten", truncate=True, ind_extra_index=False)
+        self.create_schema_tables(meetbouten_schema)
 
         # Create the datasets_dataset table
         with engine.begin() as connection:

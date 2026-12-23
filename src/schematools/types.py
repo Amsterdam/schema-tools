@@ -709,7 +709,7 @@ class DatasetSchema(SchemaType):
         The through tables are not defined separately in a schema.
         The fact that a M2M relation needs an extra table is an implementation aspect.
         However, the through (aka. junction) table schema is needed for the
-        dynamic model generation and for data-importing.
+        dynamic model generation and relational database layouts.
 
         FK relations also have an additional through table, because the temporal information
         of the relation needs to be stored somewhere.
@@ -1710,8 +1710,7 @@ class DatasetTableSchema(SchemaType):
     def db_name(self) -> str:
         """Return the standard database name for the table.
 
-        For some custom situations (e.g. importer, or handling table versions),
-        use :meth:`db_name_variant`.
+        For table-version-specific names, use :meth:`db_name_variant`.
         """
         return self.db_name_variant()
 
