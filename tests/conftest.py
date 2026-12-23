@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.ddl import DropTable
 
-from schematools.importer.base import metadata
+from schematools.factories import tables_factory
 from schematools.loaders import FileSystemProfileLoader, FileSystemSchemaLoader
 from schematools.types import DatasetSchema, Json, ProfileSchema
 
@@ -88,15 +89,15 @@ def schema_url():
 
 
 @pytest.fixture(scope="function")
-def dbsession(engine, dbsession, sqlalchemy_keep_db) -> Session:
-    """Override the 'dbsession' to create filled database tables."""
+def dbsession(engine, dbsession, sqlalchemy_keep_db, local_metadata) -> Iterator[Session]:
+    """Override 'dbsession' to clean tables created by schema fixtures."""
     try:
         yield dbsession
     finally:
         # Drop all test tables after the tests completed
         if not sqlalchemy_keep_db:
-            metadata.drop_all(bind=engine)
-        metadata.clear()
+            local_metadata.drop_all(bind=engine)
+        local_metadata.clear()
         dbsession.close()
 
 
@@ -135,6 +136,20 @@ def local_metadata(engine):
     _meta = MetaData()
     yield _meta
     _meta.drop_all(bind=engine)
+
+
+@pytest.fixture
+def create_schema_tables(engine, local_metadata):
+    """Create all physical tables for a dataset using its resolved layout."""
+
+    def create(dataset: DatasetSchema):
+        tables = {}
+        for version in dataset.versions:
+            tables.update(tables_factory(dataset, local_metadata, version=version))
+        local_metadata.create_all(bind=engine)
+        return tables
+
+    return create
 
 
 @pytest.fixture
