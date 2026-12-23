@@ -99,7 +99,7 @@ def column_attribute(table: PhysicalTable, column: Column) -> str:
                 raise ValueError(f"Through projection {table.id!r} has no field origin.")
             return to_snake_case(source.id)
         return to_snake_case("_".join(origin.path))
-    if origin.purpose == "relation-attribute" or table.origin.purpose == "nested":
+    if origin.purpose == "relation-attribute":
         return to_snake_case(origin.field.id)
     return _attribute(origin.field)
 
@@ -197,8 +197,8 @@ class DjangoModelFactory(Generic[M]):
         original = table
         if self.legacy_schema is not None:
             # Retain API metadata until the schema-document/API caller migration.
-            original = self.legacy_schema.get_table_by_id(
-                physical.id, version=self._current_version
+            original = self.legacy_schema.get_version(self._current_version).get_table_by_id(
+                physical.id
             )
         display = (
             (
@@ -346,7 +346,7 @@ class DjangoModelFactory(Generic[M]):
             if field is None:
                 raise ValueError(f"Through projection {table.id!r} has no field origin.")
             # Each end of a generated through table needs a distinct reverse accessor.
-            prefix = f"{to_snake_case(self.schema.id)}_rev_m2m_"
+            prefix = f"{to_snake_case(self.get_app_label(self.schema))}_rev_m2m_"
             if relation.side == "source":
                 return prefix + to_snake_case(field.id)
             if field.reverse_relation is not None:

@@ -13,6 +13,7 @@ from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, Float, Numeric
 from sqlalchemy.sql.schema import Column, Index, MetaData, Table
 from sqlalchemy.types import ARRAY, TypeEngine
 
+from schematools import SRID_3D
 from schematools.db.layout import Column as PhysicalColumn
 from schematools.db.layout import (
     Deployment,
@@ -45,6 +46,7 @@ def tables_factory(
     Legacy inputs and name overrides are normalized before planning. Callers with
     a shared layout must resolve deployment overrides there, not in this adapter.
     """
+    selected_version = version or dataset.default_version
     if layout is None:
         graph = (
             legacy_projection_inputs(dataset).graph
@@ -57,9 +59,8 @@ def tables_factory(
         def overrides(values: Mapping[str, str | None]):
             by_id = {to_snake_case(key): value for key, value in values.items()}
             return {
-                (node.id, version.id, table.id): by_id[to_snake_case(table.id)]
-                for version in node.versions
-                for table in default.version(node.id, version.id).values()
+                (node.id, selected_version, table.id): by_id[to_snake_case(table.id)]
+                for table in default.version(node.id, selected_version).values()
                 if by_id.get(to_snake_case(table.id)) is not None
             }
 
@@ -77,7 +78,7 @@ def tables_factory(
     elif db_table_names or db_schema_names:
         raise ValueError("Physical overrides must be resolved in the supplied layout.")
     metadata = metadata or MetaData()
-    projections = layout.version(dataset.id, version or dataset.default_version)
+    projections = layout.version(dataset.id, selected_version)
     if limit_tables_to is not None:
         table_ids = set(projections)
         invalid = set(limit_tables_to) - table_ids - {to_snake_case(id) for id in table_ids}
@@ -120,10 +121,11 @@ def _column_type(column: PhysicalColumn) -> TypeEngine:
     }:
         if source.is_geo:
             geometry = source.type.rsplit("/", 1)[-1].removesuffix(".json").upper()
+            is_3d = source.srid in SRID_3D
             return Geometry(
-                geometry_type=geometry,
+                geometry_type=f"{geometry}Z" if is_3d else geometry,
                 srid=source.srid if source.srid is not None else -1,
-                dimension=2,
+                dimension=3 if is_3d else 2,
                 spatial_index=False,
             )
         if source.format is not None:
@@ -226,19 +228,36 @@ def index_factory(
 ) -> dict[str, list[Index]]:
     """Translate shared index definitions for the selected table and its through tables.
 
+    Legacy tables are resolved within a dataset version containing their table version.
     A missing metadata table is expected when importing a limited selection.
     Missing columns are not: they indicate incompatible projection metadata.
     """
     if isinstance(dataset_table, PhysicalTable):
         physical = dataset_table
     else:
-        if layout is None:
-            graph = legacy_projection_inputs(dataset_table.dataset).graph
-            key = (
-                dataset_table.dataset.id,
-                dataset_table.dataset.default_version,
-                dataset_table.id,
+        dataset = dataset_table.dataset
+        version = next(
+            (
+                version_id
+                for version_id, version_schema in dataset.versions.items()
+                if any(
+                    table.id == dataset_table.id and table.version == dataset_table.version
+                    for table in version_schema.get_tables(
+                        include_nested=dataset_table.nested_table,
+                        include_through=dataset_table.through_table,
+                    )
+                )
+            ),
+            None,
+        )
+        if version is None:
+            raise ValueError(
+                f"Table {dataset_table.id!r} version {dataset_table.version} "
+                f"does not belong to a version of dataset {dataset.id!r}."
             )
+        key = (dataset.id, version, dataset_table.id)
+        if layout is None:
+            graph = legacy_projection_inputs(dataset).graph
             layout = plan_layout(
                 graph,
                 Deployment(
@@ -246,9 +265,7 @@ def index_factory(
                     schema_names={key: db_schema_name} if db_schema_name is not None else {},
                 ),
             )
-        physical = layout.table(
-            dataset_table.dataset.id, dataset_table.dataset.default_version, dataset_table.id
-        )
+        physical = layout.table(*key)
     targets = [(physical, physical.indexes)]
     if layout is not None and physical.origin.purpose == "authored":
         targets.extend(
