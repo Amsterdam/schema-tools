@@ -1,3 +1,8 @@
+# 2026-12-23 (10.0.0-rc4)
+
+* Plan relational layouts from graph datasets, preserving canonical origins and display identifiers in database projections.
+* Migrate SQLAlchemy and Django factories, mock generation, and relation population to shared layouts, with backend-specific realization in adapters.
+
 # 2026-12-22 (10.0.0-rc3)
 
 * Complete the graph-based schema import flow with canonical catalog snapshots and planned metadata, table, migration, reset, and view operations.
