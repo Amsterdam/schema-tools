@@ -37,26 +37,12 @@ class Origin:
 
 
 @dataclass(frozen=True)
-class StorageType:
-    kind: str
-    srid: int | None = None
-    dimension: int = 2
-
-
-@dataclass(frozen=True)
 class Relationship:
     column: str
     target: Table
     target_fields: tuple[Field, ...]
     loose: bool = False
     side: str | None = None
-
-
-@dataclass(frozen=True)
-class Constraint:
-    name: str
-    column: str
-    binding: tuple[str, str, str]
 
 
 @dataclass(frozen=True)
@@ -88,40 +74,6 @@ class Column:
     def autoincrement(self) -> bool:
         return self.primary and self.type.endswith("/autoincrement")
 
-    @property
-    def array_item_type(self) -> str:
-        source = self.field
-        items = source.items if source is not None else None
-        item_type = (items.format or items.type) if items is not None else None
-        return item_type or "string"
-
-    def storage_type(self, *, use_fk_fields: bool = True) -> StorageType:
-        relation = self.relationship
-        if relation is not None:
-            if use_fk_fields:
-                if relation.target.has_composite_key and not relation.loose:
-                    return StorageType("string")
-                key = relation.target_fields[0]
-                return _column(key, (key.id,)).storage_type(use_fk_fields=False)
-            if self.type == "object":
-                key = relation.target.identifier_fields[0]
-                return _column(key, (key.id,)).storage_type(use_fk_fields=False)
-        source = self.field
-        if source is not None and self.origin.purpose not in {
-            "row-key",
-            "parent",
-            "through-source",
-            "through-target",
-        }:
-            if source.is_geo:
-                return StorageType(source.type, source.srid, 3 if source.srid in SRID_3D else 2)
-            if source.format is not None:
-                return StorageType(source.format)
-        if self.type.endswith("/definitions/id"):
-            return StorageType("/definitions/id")
-        return StorageType(self.type)
-
-
 @dataclass(frozen=True)
 class PhysicalTable:
     id: str
@@ -131,7 +83,6 @@ class PhysicalTable:
     columns: tuple[Column, ...]
     origins: tuple[Origin, ...] = ()
     relationships: tuple[Relationship, ...] = ()
-    constraints: tuple[Constraint, ...] = ()
     indexes: tuple[Index, ...] = ()
 
     @property
@@ -594,17 +545,6 @@ def plan_layout(graph: Graph, deployment: Deployment | None = None) -> Layout:
                         origin,
                         columns,
                         relationships=relationships,
-                        constraints=tuple(
-                            Constraint(
-                                f"{to_snake_case(dataset.id)}_{version.id}_"
-                                f"{to_snake_case(table.shortname)}_{table.version.vmajor}_"
-                                f"{column.name}_not_contains_slash",
-                                column.name,
-                                key,
-                            )
-                            for column in columns
-                            if column.primary and column.type == "string"
-                        ),
                         indexes=indexes,
                     )
                     if target not in physical:
@@ -647,12 +587,6 @@ def plan_layout(graph: Graph, deployment: Deployment | None = None) -> Layout:
                                     ),
                                 )
                                 for left, right in zip(previous.columns, columns, strict=True)
-                            ),
-                            constraints=previous.constraints
-                            + tuple(
-                                item
-                                for item in candidate.constraints
-                                if item not in previous.constraints
                             ),
                             indexes=previous.indexes
                             + tuple(

@@ -394,12 +394,4 @@ def test_through_layout_keeps_composite_origins_and_types():
     ]
     assert through.column("obj_id").type == "object"
     assert through.column("obj_id").relationship.target is table
-    assert through.column("obj_id").storage_type().kind == "string"
-    assert through.column("obj_id").storage_type(use_fk_fields=False).kind == "string"
     assert through.column("links_revision").type == "integer"
-    assert through.column("links_revision").storage_type().kind == "integer"
-    parent = layout.table("bag", "v1", "objects")
-    assert [constraint.name for constraint in parent.constraints] == [
-        "bag_v1_obj_v1_id_not_contains_slash",
-        "bag_v2_obj_v1_id_not_contains_slash",
-    ]
