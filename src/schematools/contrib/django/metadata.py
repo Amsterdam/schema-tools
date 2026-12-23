@@ -119,16 +119,18 @@ def _table_metadata(physical: PhysicalTable, dataset_id: str) -> TableMetadata:
     fields = {"id": "OPENBAAR", "schema": "OPENBAAR", "parent": "OPENBAAR"} if nested else {}
     for field in authored_fields:
         fields[to_snake_case(field.id)] = " ".join(sorted(scope.id for scope in field.scopes))
+    display_field = None
+    if not nested:
+        if table.display_identifier:
+            display_field = physical.primary_key.name
+        elif table.display_field is not None:
+            display_field = physical.field_column(table.display_field).name
     return TableMetadata(
         {
             "name": to_snake_case(physical.id),
             "version": str(table.version),
             "auth": " ".join(sorted(scope.id for scope in scopes)),
-            "display_field": (
-                physical.field_column(table.display_field).name
-                if not nested and table.display_field is not None
-                else None
-            ),
+            "display_field": display_field,
             "geometry_field": physical.field_column(geometry).name if geometry else None,
             "geometry_field_type": match.group("schema") if match else None,
             "is_temporal": not nested and table.is_temporal,

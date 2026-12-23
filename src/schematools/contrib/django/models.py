@@ -44,6 +44,8 @@ from .validators import URLPathValidator, validate_json
 if TYPE_CHECKING:
     from django.db.models.options import Options
 
+    from schematools.db.layout import PhysicalTable
+
 logger = logging.getLogger(__name__)
 
 
@@ -52,7 +54,8 @@ class DynamicModel(models.Model):
 
     #: Overwritten by subclasses / factory
     _meta: ClassVar[Options]
-    CREATION_COUNTER = None
+    CREATION_COUNTER = 0
+    _projection: ClassVar[PhysicalTable]
     _dataset: Dataset = None  # type: ignore[assignment]
     _dataset_schema: DatasetSchema = None  # type: ignore[assignment]
     _table_schema: DatasetTableSchema = None  # type: ignore[assignment]

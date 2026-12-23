@@ -830,7 +830,13 @@ class GraphBuilder:
         table.identifier_fields = tuple(
             self._schema_field_target(table, key) for key in identifiers
         )
-        if schema.get("display"):
+        if (
+            schema.get("display") == "id"
+            and table.has_composite_key
+            and not any(field.id == "id" for field in table.fields)
+        ):
+            table.display_identifier = True
+        elif schema.get("display"):
             table.display_field = self._schema_field_target(table, schema["display"])
         if "mainGeometry" in schema:
             table.main_geometry_field = self._schema_field_target(table, schema["mainGeometry"])
@@ -1209,6 +1215,7 @@ class GraphBuilder:
                 if data["display"] is not None
                 else None
             )
+            table.display_identifier = data.get("display_identifier", False)
             temporal = data["temporal"]
             if temporal is not None:
                 table.temporal = Temporal(

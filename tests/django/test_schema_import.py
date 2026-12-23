@@ -321,6 +321,30 @@ def test_metadata_import_persists_catalog_projection(metadata_repository):
 
 
 @pytest.mark.django_db
+def test_metadata_import_persists_composite_display_identifier(metadata_repository):
+    path = metadata_repository / "datasets" / "alpha" / "dataset.json"
+    alpha = json.loads(path.read_text())
+    schema = alpha["versions"]["v1"]["tables"][0]["schema"]
+    schema["properties"].pop("id")
+    schema["properties"].update(
+        code={"type": "string"},
+        sequence={"type": "integer"},
+    )
+    schema["identifier"] = ["code", "sequence"]
+    schema["required"] = ["code", "sequence"]
+    schema["display"] = "id"
+    _write_json(path, alpha)
+
+    call_command(
+        "import_schemas", metadata_repository, migrate_tables=False, create_tables=False
+    )
+
+    dataset = models.Dataset.objects.get(name="alpha")
+    assert dataset.tables.get(name="source").display_field == "id"
+    assert dataset.tables.get(name="source_nested_items").display_field is None
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("main_geometry", [None, "centroid"])
 def test_metadata_geometry_selection(metadata_repository, main_geometry):
     root = metadata_repository
