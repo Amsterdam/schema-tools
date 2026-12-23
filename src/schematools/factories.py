@@ -2,40 +2,26 @@
 
 from __future__ import annotations
 
-import logging
 import numbers
-from collections.abc import Mapping
 from decimal import Decimal
 
 from geoalchemy2.types import Geometry
-from psycopg import sql
 from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, Float, Numeric, String, Time
-from sqlalchemy.sql.schema import Column, Index, MetaData, Table
+from sqlalchemy.sql.schema import Column, MetaData, Table
 from sqlalchemy.types import ARRAY, TypeEngine
 
 from schematools import SRID_3D
 from schematools.db.layout import Column as PhysicalColumn
-from schematools.db.layout import (
-    Deployment,
-    Layout,
-    PhysicalTable,
-    index_name,
-    plan_layout,
-)
-from schematools.db.layout import Index as LayoutIndex
+from schematools.db.layout import Layout, plan_layout
 from schematools.domain.graph.objects import Dataset, Graph
 from schematools.naming import to_snake_case
 from schematools.projection_inputs import legacy_projection_inputs
-from schematools.types import DatasetSchema, DatasetTableSchema
-
-logger = logging.getLogger(__name__)
+from schematools.types import DatasetSchema
 
 
 def tables_factory(
     dataset: DatasetSchema | Dataset,
     metadata: MetaData | None = None,
-    db_table_names: dict[str, str | None] | None = None,
-    db_schema_names: dict[str, str | None] | None = None,
     limit_tables_to: set | None = None,
     version: str | None = None,
     *,
@@ -43,8 +29,8 @@ def tables_factory(
 ) -> dict[str, Table]:
     """Translate a dataset-version layout, including generated projections.
 
-    Legacy inputs and name overrides are normalized before planning. Callers with
-    a shared layout must resolve deployment overrides there, not in this adapter.
+    Legacy inputs are normalized before planning. Callers with a shared layout
+    must resolve deployment overrides there, not in this adapter.
     """
     selected_version = version or dataset.default_version
     if layout is None:
@@ -53,30 +39,7 @@ def tables_factory(
             if isinstance(dataset, DatasetSchema)
             else Graph([dataset])
         )
-        node = graph.get_dataset(dataset.id)
-        default = plan_layout(graph)
-
-        def overrides(values: Mapping[str, str | None]):
-            by_id = {to_snake_case(key): value for key, value in values.items()}
-            return {
-                (node.id, selected_version, table.id): by_id[to_snake_case(table.id)]
-                for table in default.version(node.id, selected_version).values()
-                if by_id.get(to_snake_case(table.id)) is not None
-            }
-
-        layout = (
-            plan_layout(
-                graph,
-                Deployment(
-                    table_names=overrides(db_table_names or {}),
-                    schema_names=overrides(db_schema_names or {}),
-                ),
-            )
-            if db_table_names or db_schema_names
-            else default
-        )
-    elif db_table_names or db_schema_names:
-        raise ValueError("Physical overrides must be resolved in the supplied layout.")
+        layout = plan_layout(graph)
     metadata = metadata or MetaData()
     projections = layout.version(dataset.id, selected_version)
     if limit_tables_to is not None:
@@ -192,112 +155,3 @@ def _column_factory(column: PhysicalColumn) -> Column:
         primary_key=column.primary,
         autoincrement=column.autoincrement if column.primary else "auto",
     )
-
-
-def views_factory(
-    dataset: DatasetSchema | Dataset, tables: dict[str, Table]
-) -> dict[str, sql.Composed]:
-    """Create public/default-deployment compatibility views over resolved targets."""
-    graph = (
-        legacy_projection_inputs(dataset).graph
-        if isinstance(dataset, DatasetSchema)
-        else Graph([dataset])
-    )
-    defaults = plan_layout(graph).version(dataset.id, dataset.default_version)
-    if set(defaults) != set(tables):
-        raise ValueError(f"mismatch: dataset_tables has {set(defaults)}, tables has {set(tables)}")
-    return {
-        id: sql.SQL(
-            'CREATE OR REPLACE VIEW "public".{view} AS SELECT * FROM {schema}.{table};'
-        ).format(
-            view=sql.Identifier(defaults[id].name),
-            schema=sql.Identifier(table.info["projection"].schema),
-            table=sql.Identifier(table.name),
-        )
-        for id, table in tables.items()
-    }
-
-
-def index_factory(
-    dataset_table: DatasetTableSchema | PhysicalTable,
-    metadata: MetaData | None = None,
-    db_table_name: str | None = None,
-    db_schema_name: str | None = None,
-    *,
-    layout: Layout | None = None,
-) -> dict[str, list[Index]]:
-    """Translate shared index definitions for the selected table and its through tables.
-
-    Legacy tables are resolved within a dataset version containing their table version.
-    A missing metadata table is expected when importing a limited selection.
-    Missing columns are not: they indicate incompatible projection metadata.
-    """
-    if isinstance(dataset_table, PhysicalTable):
-        physical = dataset_table
-    else:
-        dataset = dataset_table.dataset
-        version = next(
-            (
-                version_id
-                for version_id, version_schema in dataset.versions.items()
-                if any(
-                    table.id == dataset_table.id and table.version == dataset_table.version
-                    for table in version_schema.get_tables(
-                        include_nested=dataset_table.nested_table,
-                        include_through=dataset_table.through_table,
-                    )
-                )
-            ),
-            None,
-        )
-        if version is None:
-            raise ValueError(
-                f"Table {dataset_table.id!r} version {dataset_table.version} "
-                f"does not belong to a version of dataset {dataset.id!r}."
-            )
-        key = (dataset.id, version, dataset_table.id)
-        if layout is None:
-            graph = legacy_projection_inputs(dataset).graph
-            layout = plan_layout(
-                graph,
-                Deployment(
-                    table_names={key: db_table_name} if db_table_name is not None else {},
-                    schema_names={key: db_schema_name} if db_schema_name is not None else {},
-                ),
-            )
-        physical = layout.table(*key)
-    targets = [(physical, physical.indexes)]
-    if layout is not None and physical.origin.purpose == "authored":
-        targets.extend(
-            (
-                table,
-                tuple(
-                    LayoutIndex(
-                        index_name(f"{table.schema}.{table.name}_{rel.column}_idx"),
-                        (rel.column,),
-                    )
-                    for rel in table.relationships
-                ),
-            )
-            for table in layout.tables
-            if table.origin.table is physical.origin.table and table.origin.purpose == "through"
-        )
-    result = {}
-    metadata = metadata or MetaData()
-    for target, definitions in targets:
-        table = metadata.tables.get(f"{target.schema}.{target.name}")
-        if table is None:
-            logger.warning(
-                "Table '%s.%s' not found...skipping index creation", target.schema, target.name
-            )
-            continue
-        result[target.name] = [
-            Index(
-                item.name,
-                *(table.c[name] for name in item.columns),
-                postgresql_using=item.method,
-                postgresql_ops=dict(item.operators),
-            )
-            for item in definitions
-        ]
-    return result
