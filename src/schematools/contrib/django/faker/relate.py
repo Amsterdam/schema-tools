@@ -13,6 +13,11 @@ logger = logging.getLogger(__name__)
 
 
 def _relation_values(model: type[DynamicModel], name: str, value: DynamicModel) -> dict[str, Any]:
+    """Return ORM attribute values linking a row to the supplied target row.
+
+    Resolve composite-key parts through layout paths. Loose relations only copy
+    the relation key, without copying separate target-key parts.
+    """
     table: PhysicalTable = model._projection
     orm_field = model._meta.get_field(name)
     column = orm_field.projection_column
@@ -35,6 +40,11 @@ def _relation_values(model: type[DynamicModel], name: str, value: DynamicModel) 
 def _relate_nested_rows(
     factory: DjangoModelFactory, models: dict[str, type[DynamicModel]]
 ) -> None:
+    """Assign each existing nested row a random parent from the default version.
+
+    Update parent-key attributes in bulk. If no parent rows exist, log a warning
+    and leave the nested rows unchanged.
+    """
     for table in factory.layout.version(
         factory.schema.id, factory.schema.default_version
     ).values():
@@ -62,7 +72,15 @@ def _relate_nested_rows(
 
 
 def relate_datasets(*datasets: Dataset) -> None:
-    """Relate mock rows through resolved ORM attributes, never SQL shortnames."""
+    """Link existing mock rows using each dataset's default-version layout.
+
+    Assign random targets to ordinary relations, replace many-to-many through
+    rows, and attach existing nested rows to random parents. Resolve ORM
+    attributes through layout metadata rather than SQL shortnames.
+
+    Database tables and mock rows must already exist. Disabled datasets,
+    unresolved target models, and targets with no rows are skipped with warnings.
+    """
     factories = []
     for dataset in datasets:
         if not dataset.enable_db:

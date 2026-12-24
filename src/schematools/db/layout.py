@@ -169,7 +169,12 @@ class Layout:
         raise LookupError(f"Dataset {dataset!r} is absent from the layout.")
 
     def dataset_tables(self, dataset: str) -> tuple[PhysicalTable, ...]:
-        """Return distinct physical tables across all versions of a dataset."""
+        """Return distinct physical tables across all versions of a dataset.
+
+        Include authored, nested, and through tables in binding order, counting
+        shared schema-and-table names once. Return an empty tuple when the
+        dataset has no bindings.
+        """
         return tuple(
             {
                 (table.schema, table.name): table

@@ -457,7 +457,11 @@ class Scope:
 
 @total_ordering
 class PermissionLevel(Enum):
-    """Access levels ordered from no access to unrestricted reading."""
+    """Access levels ordered from no access to unrestricted reading.
+
+    Only NONE is false in a boolean check. SUBOBJECTS_ONLY permits access to
+    explicitly granted fields without granting access to the whole table.
+    """
 
     READ = 50
     ENCODED = 40
@@ -470,7 +474,11 @@ class PermissionLevel(Enum):
 
     @classmethod
     def from_string(cls, value: str | None) -> PermissionLevel:
-        """Parse an authored level, excluding internal underscore names."""
+        """Parse a case-insensitive level name, treating None as no access.
+
+        Internal names containing underscores raise ValueError; unknown names
+        raise KeyError.
+        """
         if value is None:
             return cls.NONE
         if "_" in value:
@@ -495,6 +503,7 @@ class Permission:
 
     Ordering compares the level and parameter; the source does not affect
     equality or precedence. A denied permission always has source "schema".
+    Only a permission with level NONE is false in a boolean check.
     """
 
     level: PermissionLevel
@@ -507,7 +516,11 @@ class Permission:
 
     @classmethod
     def from_string(cls, value: str | None, source: str | None = None) -> Permission:
-        """Parse an authored permission such as "read" or "letters:3"."""
+        """Parse a permission such as ``read`` or ``letters:3`` with its source.
+
+        None means no access. Keep the optional parameter as text; conversion
+        and validation of a truncation length happen when transforming a value.
+        """
         if value is None:
             return cls(PermissionLevel.NONE, source=source)
         parts = value.split(":", 1)
@@ -521,7 +534,12 @@ class Permission:
         return bool(self.level)
 
     def transform_function(self) -> Callable[[str | list[Any]], str | list[Any]] | None:
-        """Return the value transformation, or None for unrestricted reading."""
+        """Return a string/list truncator for LETTERS, or None for READ.
+
+        The truncator slices to the permission's integer parameter. Calling it
+        raises TypeError if the length is missing, or ValueError if it is not an
+        integer. Other permission levels raise NotImplementedError here.
+        """
         if self.level is PermissionLevel.READ:
             return None
         if self.level is PermissionLevel.LETTERS:

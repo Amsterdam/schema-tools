@@ -312,8 +312,13 @@ def permissions_apply(
 ) -> None:
     """Apply schema and profile permissions to the database.
 
-    Use a local repository folder or the configured schema URL.
-    Revoke existing permissions before applying read and write grants.
+    SCHEMA_FOLDER selects a local repository containing datasets and profiles
+    directories. When omitted, use the configured schema URL.
+
+    Always execute: revoke table and sequence privileges in public from managed
+    scope and write roles, then apply the repository's read, write, and profile
+    grants plus any additional grants. Privileges for datasets absent from the
+    repository are not restored. There is no dry-run or partial-application mode.
     """
     engine = _get_engine(db_url)
 

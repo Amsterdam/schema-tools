@@ -1,4 +1,9 @@
-"""Apply database permissions from canonical graph and layout inputs."""
+"""Derive and apply PostgreSQL grants from canonical graphs and physical layouts.
+
+Schema scopes determine read grants, datasets receive write roles, and profiles
+provide additional read grants. Database grants do not enforce mandatory request
+filters or field-value transformations; those remain application responsibilities.
+"""
 
 from __future__ import annotations
 
@@ -24,6 +29,7 @@ existing_roles = set()  # note: used as global cache!
 existing_sequences = {}
 
 def _private_scopes(scopes):
+    """Return the scopes other than the implicit public scope."""
     return frozenset(scope for scope in scopes if scope.id != PUBLIC_SCOPE)
 
 
@@ -34,13 +40,19 @@ def apply_schema_and_profile_permissions(
     verbose: int = 0,
     additional_grants: tuple[str, ...] = (),
 ) -> None:
-    """Revoke and reapply permissions for every dataset and profile in the graph.
+    """Replace managed database grants using the graph as the authoritative input.
 
-    Read permissions are granted to roles 'scope_X', where X are scopes found in Amsterdam Schema.
-    Write permissions are granted to roles 'write_Y', where Y are dataset ids,
-    for all tables belonging to the dataset.
-    The graph is authoritative: existing table and sequence privileges in public
-    are revoked from managed roles, including for datasets absent from the graph.
+    Plan the default physical layout, revoke table and sequence privileges in
+    ``public`` from all ``scope_*`` and ``write_*`` roles, and ensure the graph's
+    scope roles and their ``.filtered`` variants exist. Revocation also affects
+    datasets absent from the graph.
+
+    Apply schema read and dataset write grants across all dataset versions,
+    profile grants for each dataset's default version, then additional grants.
+    Missing database relations produce notices and are skipped.
+
+    Commit the changes together, or roll back and re-raise on failure. A nonzero
+    ``verbose`` value logs SQL statements and PostgreSQL notices.
     """
     datasets = graph.datasets
     profiles = list(graph.profiles.values())
@@ -81,20 +93,25 @@ def apply_schema_and_profile_permissions(
 
 
 def _before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
-    """Report notices raised by the 'RAISE NOTICE' statements."""
+    """Register a PostgreSQL notice logger if the connection has no notice handlers."""
     raw_connection = cursor.connection
     if not raw_connection._notice_handlers:
         raw_connection.add_notice_handler(_on_cursor_notice)
 
 
 def _on_cursor_notice(diagnostic):
+    """Log a PostgreSQL notice at INFO level."""
     logger.info(diagnostic.message_primary)
 
 
 def _collect_dataset_write_grants(
     conn: Connection, dataset: Dataset, *, layout: Layout
 ) -> list[_Grant]:
-    """Sets write permissions for the indicated dataset."""
+    """Build write-role grants for all distinct physical tables of a dataset.
+
+    Include SELECT, INSERT, UPDATE, DELETE, TRUNCATE, and REFERENCES privileges,
+    plus sequence USAGE where an autoincrement sequence exists.
+    """
     grantee = f"write_{to_snake_case(dataset.id)}"
     all_grants = []
     for table in layout.dataset_tables(dataset.id):
@@ -115,36 +132,21 @@ def _collect_dataset_grants(
     *,
     layout: Layout,
 ) -> list[_Grant]:
-    """Return read grants for all scopes on the tables and fields of a dataset.
+    """Build scope-role read grants across all physical tables of a dataset.
 
-    Args:
-        conn: the SQLAlchemy connection; used for getting the sequence names
-        dataset: the amsterdam schema that needs to be processed
+    Non-public table scopes override dataset scopes. Nested and through tables
+    additionally inherit restrictions from their source field. Column scopes
+    override those table defaults; flattened object fields also use their
+    parent's scopes.
 
-        The grants will be applied according to the configuration of the auth scopes
-        in the amsterdam schema.
-        If not auth scopes are defined, all tables get the `scope_openbaar` grant.
-        If only the dataset has as scope `foo`, alle tables get the `scope_foo` grant.
-        If a table has as scope `bar`, this overrules the dataset scope,
-        so this table gets the `scope_bar` grant.
-        If one or more fields have a scope, this scope overrules both the
-        dataset and the table scope. The other fields in the same table
-        get a `scope_openbaar` grant in that case.
-        If a 1-N relation field has a scope, the foreign key field get the associated
-        grant. In case this relation field is of type `object`` (e.g. for temporal fields),
-        the additional columns (usually identificatie/volgnummer postfixed) get the same grant.
-        If NM and nested relation fields (type `array` in the schema) have a scope `bar`
-        the associated sub-table gets the grant `scope_bar`.
+    When fields have separate restrictions, emit column grants rather than a
+    table grant that would bypass them. Columns without separate restrictions
+    retain the effective table scopes. The graph supplies ``OPENBAAR`` for public
+    access.
 
-    Returns:
-        all_scopes (list): Contains a list of scopes with privileges and grants:
-
-        [
-            grant(["SELECT"],           PgObjectType.TABLE, "table1", "scope_openbaar"),
-            grant(["SELECT (columnA)"], PgObjectType.TABLE, "table2", "scope_openbaar"),
-            grant(["SELECT (columnB)"], PgObjectType.TABLE, "table2", "scope_A"),
-            grant(["SELECT (columnB)"], PgObjectType.TABLE, "table2", "scope_B"]),
-        ]
+    Use canonical layout origins to map fields to physical columns and ``conn``
+    to discover any associated autoincrement sequence. This only builds grants;
+    it does not execute them.
     """
     grants = []
     for table in layout.dataset_tables(dataset.id):
@@ -196,12 +198,15 @@ def _collect_profile_grants(
     *,
     layout: Layout,
 ) -> list[_Grant]:
-    """Tell which grants a profile should given.
+    """Build profile read grants using each dataset's default-version bindings.
 
-    Args:
-        conn: SQLAlchemy connection.
-        profile: The profile to calculate GRANT statements for
-        datasets: Associated datasets touched by the profile.
+    Ignore profile datasets absent from ``datasets``. Dataset-wide permissions
+    cover all default-version projections, including nested and through tables;
+    other rules select individual tables or field columns through the layout.
+
+    Table rules with mandatory filter sets grant access to ``.filtered`` roles.
+    The application must enforce those filters and any field-value restrictions:
+    the generated database privilege is SELECT, not a value transformation.
     """
     grants = []
     grantees = [_scope_to_role(scope) for scope in profile.scopes]
@@ -247,7 +252,10 @@ def _build_table_grants(
     privileges: list[str],
     grantees: list[str],
 ) -> list[_Grant]:
-    """Build the SELECT grants for accessing a full table."""
+    """Build table grants and any associated autoincrement sequence grants.
+
+    Use sequence USAGE when INSERT is requested, otherwise sequence SELECT.
+    """
     grants = [
         grant(
             privileges,
@@ -276,7 +284,10 @@ def _build_table_grants(
 def _build_field_grants(
     conn: Connection, table: PhysicalTable, field: Column, grantees: list[str]
 ) -> list[_Grant]:
-    """Build the SELECT grants for accessing a field."""
+    """Build column-level SELECT grants using the physical column name.
+
+    Also grant sequence SELECT when the column is an autoincrement primary key.
+    """
     grants = [
         grant(
             # NB. space after SELECT is significant!
@@ -305,7 +316,11 @@ def _build_field_grants(
 
 
 def _collect_additional_grants(additional_grants: tuple[str, ...]) -> list[_Grant]:
-    """Parse the additional grants syntax into GRANT statements."""
+    """Parse ``table:privilege[,privilege];role[,role]`` into grants in ``public``.
+
+    Malformed separators are logged and raise ValueError. Privilege and role
+    names are passed through to the grant builder for execution.
+    """
     all_grants = []
     for additional_grant in additional_grants:
         try:
@@ -343,11 +358,11 @@ def apply_schema_permissions(
     *,
     layout: Layout,
 ) -> None:
-    """Create and set the ACL for automatically generated roles based on Amsterdam Schema.
+    """Apply schema read grants and dataset write grants using the supplied layout.
 
-    Read permissions are granted to roles 'scope_X', where X are scopes found in Amsterdam Schema
-    Write permissions are granted to roles 'write_Y', where Y are dataset ids,
-    for all tables belonging to the dataset.
+    Cover all dataset versions, including nested and through tables, and create
+    missing roles as needed. This does not revoke privileges or commit; the caller
+    owns the transaction.
     """
     for dataset in datasets.values():
         all_grants = _collect_dataset_grants(conn, dataset, layout=layout)
@@ -364,7 +379,12 @@ def apply_profile_permissions(
     *,
     layout: Layout,
 ) -> None:
-    """Create an ACL from profile list."""
+    """Apply profile read grants for the supplied datasets' default versions.
+
+    Resolve tables and columns through ``layout`` and create missing scope roles
+    and filtered roles as needed. Ignore profiles with no matching datasets.
+    The caller owns the transaction and must enforce mandatory request filters.
+    """
     dataset_ids = set(datasets.keys())
     profiles = [profile for profile in profiles if dataset_ids.intersection(profile.datasets)]
     # Retrieve all grants for the profiles
@@ -380,12 +400,10 @@ def apply_additional_grants(
     additional_grants: tuple[str, ...],
     verbose: int = 0,
 ):
-    """
-    Parse manaully defined grants.
+    """Apply explicit ``table:privilege[,privilege];role[,role]`` grants in ``public``.
 
-    Args:
-        additional_grants: tuple with the following structure:
-            <table_name>:<privilege_1>[,<privilege_n>]*;<grantee_1>[,grantee_n]*
+    Grantee roles must already exist. This does not create roles, revoke existing
+    privileges, or commit the caller's transaction.
     """
     all_grants = _collect_additional_grants(additional_grants)
     for grant_statement in all_grants:
@@ -396,7 +414,11 @@ def revoke_schema_permissions(
     conn: Connection,
     verbose: int = 1,
 ):
-    """Revoke table and sequence privileges in public from scope_* and write_* roles."""
+    """Revoke table and sequence privileges in ``public`` from all managed roles.
+
+    Select roles by their ``scope_`` or ``write_`` prefix, independently of any
+    graph contents. Leave the roles themselves intact and do not commit.
+    """
     pg_schema = "public"
     db_role_names = _get_all_role_names(conn)
 
@@ -422,7 +444,11 @@ def _execute_grants(
     all_grants: list[_Grant],
     verbose: int = 0,
 ) -> None:
-    """Apply the collected grant statements."""
+    """Ensure grantee roles exist, then execute the supplied grants.
+
+    Scope roles also receive a filtered variant inheriting the ordinary role.
+    Write roles and grants containing UPDATE do not require a filtered variant.
+    """
     for grant_statement in all_grants:
         role = grant_statement.grantee
         if "UPDATE" in grant_statement.privileges or role.startswith("write_"):
@@ -448,6 +474,7 @@ def _execute_grants(
 def _execute_grant(
     conn: Connection, grant_statement: _Grant | str, verbose: int = 1
 ) -> None:
+    """Execute a grant or revoke statement, reporting missing relations as notices."""
     if verbose:
         logger.info("Executed --> %s", grant_statement)
     sql_statement = f"""
@@ -470,10 +497,11 @@ def _create_role_if_not_exists(
     inherits: str | None = None,
     verbose: int = 1,
 ) -> None:
-    """Wrap the create role statement in an anonymous code block.
+    """Create a role with optional inheritance unless its name is already cached.
 
-    Reason is to be able to catch exceptions.
-    Don't break out of the session just because the role already exists
+    Existing roles are left unchanged. Duplicate roles and missing inherited
+    roles produce PostgreSQL notices rather than aborting the transaction.
+    Cache attempted role names for the lifetime of the process.
     """
     if role not in existing_roles:
         create_role_statement = f'CREATE ROLE "{role}"'
@@ -502,7 +530,11 @@ def _create_role_if_not_exists(
 
 
 def _get_sequence_name(conn: Connection, table: PhysicalTable) -> str | None:
-    """Find the autoincrement sequence of a table."""
+    """Return the autoincrement sequence name, or None when no sequence is found.
+
+    Skip database lookup for non-autoincrement primary keys. Cache lookup results,
+    including missing sequences, by schema, table, and primary-key column.
+    """
     if not table.primary_key.autoincrement:
         return None
 
@@ -527,7 +559,7 @@ def _get_sequence_name(conn: Connection, table: PhysicalTable) -> str | None:
 
 
 def _get_all_role_names(conn: Connection) -> list[str]:
-    """Find all roles currently used in the database."""
+    """Return database role names beginning with ``scope_`` or ``write_``."""
     result = conn.execute(
         text(
             r"""
@@ -542,6 +574,6 @@ def _get_all_role_names(conn: Connection) -> list[str]:
 
 
 def _scope_to_role(scope: Scope | str) -> str:
-    """Return rolename for the postgres database."""
+    """Prefix a scope ID with ``scope_``, lowercasing it and replacing slashes."""
     id = scope.id if isinstance(scope, Scope) else scope
     return f"scope_{id.lower().replace('/', '_')}"

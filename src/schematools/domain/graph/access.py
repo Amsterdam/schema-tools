@@ -37,6 +37,12 @@ class AccessPolicy:
     OPENBAAR is always included. Filter identifiers match exactly; for example,
     "postcode[like]" does not satisfy a mandatory "postcode" filter.
 
+    Direct authorization requires a matching scope at each applicable dataset,
+    table, and field level and takes precedence over profile permissions.
+    Profiles activate only when all their scopes are held. When a profile table
+    rule declares mandatory filter sets, every filter in at least one set must
+    be present; extra request filters are allowed.
+
     Usage with an already loaded graph and nodes resolved from that graph::
 
         dataset = graph.get_dataset(dataset_id)
@@ -58,7 +64,8 @@ class AccessPolicy:
 
     Permission-returning methods are truthy when access is allowed. Inspect the
     returned permission level for restrictions rather than treating every grant
-    as unrestricted read access.
+    as unrestricted read access. Applying field-value transformations and
+    row-level authorization is outside this policy.
     """
 
     graph: Graph
@@ -81,7 +88,11 @@ class AccessPolicy:
         object.__setattr__(self, "effective_filters", frozenset(effective_filters))
 
     def has_dataset_access(self, dataset: Dataset) -> Permission:
-        """Return the dataset authorization or strongest applicable profile permission."""
+        """Return direct dataset access or the strongest active profile dataset grant.
+
+        Table-specific permissions and mandatory filters are checked separately
+        by the table and field access methods.
+        """
         auth_permission = self._authorization_permission(dataset.scopes, "dataset.auth")
         if auth_permission:
             return auth_permission
@@ -94,7 +105,12 @@ class AccessPolicy:
         )
 
     def has_table_access(self, table: Table) -> Permission:
-        """Return the table authorization or strongest applicable profile permission."""
+        """Return direct table access or the strongest applicable profile grant.
+
+        Direct access requires both dataset and table scopes. An explicit profile
+        table rule must satisfy its mandatory filters; absent such a rule, the
+        profile's dataset permission applies.
+        """
         if self._has_any_scope(table.dataset.scopes) and self._has_any_scope(table.scopes):
             source = "table.auth" if table.scopes else "dataset.auth"
             return Permission(PermissionLevel.highest, source=source)
@@ -111,11 +127,16 @@ class AccessPolicy:
         return max_permission
 
     def has_table_fields_access(self, table: Table) -> bool:
-        """Return whether every field in a table is readable."""
+        """Return whether every top-level table field has a non-denied permission."""
         return all(self.has_field_access(field) for field in table.fields)
 
     def has_field_access(self, field: Field) -> Permission:
-        """Return the field authorization or strongest applicable profile permission."""
+        """Return direct field access or the strongest applicable profile grant.
+
+        Subfields use their parent's authorization scopes. Profile field rules
+        override table permissions within that profile, and field-only table
+        rules do not grant access to unlisted fields.
+        """
         auth_field = field.parent_field or field
         if (
             self._has_any_scope(auth_field.scopes)
@@ -150,7 +171,11 @@ class AccessPolicy:
         return max_permission
 
     def has_field_filter_access(self, field: Field) -> Permission:
-        """Return permission to filter by a readable field."""
+        """Allow filtering only when field access and filter scopes both permit it.
+
+        Subfields use their parent's filter scopes. A successful check returns
+        READ even when the field's display permission requires a transformation.
+        """
         filter_field = field.parent_field or field
         if not self._has_any_scope(filter_field.filter_scopes):
             return _none_permission()
@@ -159,7 +184,11 @@ class AccessPolicy:
         return Permission(PermissionLevel.highest, source="field.filter_auth")
 
     def get_active_profile_datasets(self, dataset_id: str) -> list[ProfileDataset]:
-        """Return profile dataset rules whose profile scopes are all present."""
+        """Return dataset rules from profiles whose activating scopes are all held.
+
+        This checks profile activation only; table-level mandatory filters are
+        evaluated separately.
+        """
         return [
             profile_dataset
             for profile in self.graph.profiles.values()
@@ -168,7 +197,7 @@ class AccessPolicy:
         ]
 
     def get_active_profile_tables(self, dataset_id: str, table_id: str) -> list[ProfileTable]:
-        """Return applicable profile table rules for a dataset and table."""
+        """Return active profiles' explicit table rules whose mandatory filters pass."""
         return [
             profile_table
             for profile_dataset in self.get_active_profile_datasets(dataset_id)
@@ -177,16 +206,21 @@ class AccessPolicy:
         ]
 
     def may_include_profile_table(self, profile_table: ProfileTable) -> bool:
-        """Whether at least one mandatory filter set exactly matches the request."""
+        """Allow a rule with no mandatory filters or one fully satisfied filter set.
+
+        Compare filter identifiers exactly, but allow extra effective filters.
+        """
         return not profile_table.mandatory_filtersets or any(
             all(filter_name in self.effective_filters for filter_name in filterset)
             for filterset in profile_table.mandatory_filtersets
         )
 
     def _has_any_scope(self, required_scopes: Iterable[Scope]) -> bool:
+        """Return whether any required scope is held; empty requirements deny access."""
         return any(scope.id in self.scopes for scope in required_scopes)
 
     def _has_all_scopes(self, required_scopes: Iterable[Scope]) -> bool:
+        """Return whether all required scopes are held; empty requirements pass."""
         return all(scope.id in self.scopes for scope in required_scopes)
 
     def _authorization_permission(

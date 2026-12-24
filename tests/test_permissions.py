@@ -38,7 +38,7 @@ from schematools.factories import tables_factory
 
 @pytest.fixture
 def permission_graph(tmp_path: Path, here: Path):
-    """Load authored fixtures directly through the canonical JSON repository."""
+    """Return a loader that materializes fixture datasets in a local repository."""
     for folder in ("datasets", "profiles", "publishers", "scopes/test", "scopes/HARRY"):
         (tmp_path / folder).mkdir(parents=True)
     for publisher_id in ("unknown", "GLEBZ", "HARRY"):
@@ -98,6 +98,7 @@ def permission_graph(tmp_path: Path, here: Path):
 
 @pytest.fixture
 def create_graph_tables(engine, local_metadata):
+    """Return a helper that creates all physical tables described by a graph."""
     def create(graph: Graph) -> None:
         layout = plan_layout(graph)
         for dataset in graph:
@@ -319,12 +320,7 @@ class TestReadPermissions:
         self.create_tables = create_graph_tables
 
     def test_auto_permissions(self, engine, permission_graph, dbsession):
-        """
-        Prove that roles are automatically created for each scope in the schema
-        LEVEL/A --> scope_level_a
-        LEVEL/B --> scope_level_b
-        LEVEL/C --> scope_level_c
-        """
+        """Create scope roles and grant access at dataset, table, and field level."""
         graph = permission_graph("gebieden_auth.json")
         self.create_tables(graph)
 
@@ -480,13 +476,7 @@ class TestReadPermissions:
         ]
 
     def test_auto_permissions_with_scopes(self, engine, permission_graph, dbsession):
-        """
-        Prove that roles are automatically created for each Scope objects.
-
-        Scope objects are properly resolved and permissions granted.
-        Using Scope objects in the scopes/HARRY folder on dataset, table, and field level.
-        Ensure we can still use auth strings in the same schema.
-        """
+        """Grant access from both scope references and inline scope IDs."""
         graph = permission_graph("gebieden_auth_scopes.json")
         self.create_tables(graph)
 
@@ -580,7 +570,7 @@ class TestReadPermissions:
         )
 
     def test_brk_permissions(self, engine, permission_graph, dbsession, caplog):
-        """Prove that a dataset with many nested tables get the proper permissions."""
+        """Grant the expected read and write privileges on nested and through tables."""
         graph = permission_graph("brk_without_bag_relations.json")
         self.create_tables(graph)
 
@@ -658,9 +648,7 @@ class TestReadPermissions:
         ]
 
     def test_openbaar_permissions(self, engine, permission_graph, dbsession, caplog):
-        """
-        Prove that the default auth scope is "OPENBAAR".
-        """
+        """Use OPENBAAR for public tables while retaining separate restricted tables."""
 
         graph = permission_graph("afval.json")
         self.create_tables(graph)
@@ -698,15 +686,10 @@ class TestReadPermissions:
             _check_select_permission_granted(engine, bag_r_role, "afvalwegingen_clusters_v1")
 
     def test_interacting_permissions(self, engine, permission_graph, dbsession):
-        """
-        Prove that dataset, table, and field permissions are set
-        according to the "OF-OF" Exclusief principle:
+        """Let more specific scopes replace inherited database read grants.
 
-        * Een user met scope LEVEL/A mag alles uit de dataset gebieden zien,
-          behalve tabel bouwblokken.
-        * Een user met scope LEVEL/B mag alle velden van tabel bouwblokken zien,
-          behalve beginGeldigheid.
-        * Een user met scope LEVEL/C mag veld beginGeldigheid zien.
+        LEVEL/A reads buurten, LEVEL/B reads the unprotected bouwblokken columns,
+        and LEVEL/C reads only beginGeldigheid.
         """
 
         graph = permission_graph("gebieden_auth.json")
@@ -747,8 +730,7 @@ class TestReadPermissions:
         _check_select_permission_denied(engine, "scope_level_c", "gebieden_buurten_v1")
 
     def test_check_all_versions_get_permissions(self, engine, permission_graph, dbsession) -> None:
-        """Ensure that permissions are applied to both stable and experimental versions
-        of a dataset."""
+        """Apply read and write grants to stable and experimental dataset versions."""
         graph = permission_graph("auth_on_multiple_versions.json")
         self.create_tables(graph)
 
@@ -765,17 +747,7 @@ class TestReadPermissions:
             _check_insert_permission_granted(engine, "write_dataset", table, "id", "'a3be'")
 
     def test_auth_list_permissions(self, engine, permission_graph, dbsession):
-        """
-        Prove that dataset, table, and field permissions are set,
-        according to the "OF-OF" Exclusief principle.
-        Prove that when the auth property is a list of scopes, this is interpreted as "OF-OF".
-
-        * Een user met scope LEVEL/A1 of LEVEL/A2 mag alles uit de dataset gebieden zien,
-          behalve tabel bouwblokken.
-        * Een user met scope LEVEL/B1 of LEVEL/B2 mag alle velden van tabel bouwblokken zien,
-          behalve beginGeldigheid.
-        * Een user met scope LEVEL/C1 of LEVEL/B2 mag veld beginGeldigheid zien.
-        """
+        """Treat scope lists as alternatives without combining scope hierarchy levels."""
         graph = permission_graph("gebieden_auth_list.json")
         self.create_tables(graph)
 
@@ -850,19 +822,7 @@ class TestReadPermissions:
         _check_truncate_permission_denied(engine, "scope_level_b1", "gebieden_bouwblokken_v1")
 
     def test_auto_create_roles(self, engine, permission_graph, dbsession, caplog):
-        """
-        Prove that dataset, table, and field permissions are set according,
-        to the "OF-OF" Exclusief principle:
-
-        * Een user met scope LEVEL/A mag alles uit de dataset gebieden zien,
-          behalve tabel bouwblokken.
-        * Een user met scope LEVEL/B mag alle velden van tabel bouwblokken zien,
-          behalve beginGeldigheid.
-        * Een user met scope LEVEL/C mag veld beginGeldigheid zien.
-
-        Drie corresponderende users worden automatisch aangemaakt:
-        'scope_level_a', 'scope_level_b', en 'scope_level_c;
-        """
+        """Create scope roles and filtered variants with the expected grants."""
 
         graph = permission_graph("gebieden_auth.json")
         self.create_tables(graph)
@@ -1009,9 +969,7 @@ class TestReadPermissions:
             )
 
     def test_permissions_support_shortnames(self, engine, permission_graph, dbsession, caplog):
-        """
-        Prove that table, and field permissions are set on the shortnamed field.
-        """
+        """Use physical shortnames when granting table and column read privileges."""
 
         graph = permission_graph("hr_auth.json")
         self.create_tables(graph)
@@ -1050,11 +1008,7 @@ class TestWritePermissions:
         self.create_tables = create_graph_tables
 
     def test_dataset_write_role(self, engine, permission_graph, dbsession):
-        """
-        Prove that a write role with name write_{dataset.id} is created with DML rights
-        Check INSERT, UPDATE, DELETE, TRUNCATE permissions
-        Check that for SELECT permissions you need an additional scope role.
-        """
+        """Grant a dataset write role SELECT, INSERT, UPDATE, DELETE, and TRUNCATE."""
         graph = permission_graph("gebieden_auth.json")
         self.create_tables(graph)
 
@@ -1112,10 +1066,7 @@ class TestWritePermissions:
         _check_truncate_permission_granted(engine, "testuser", "gebieden_bouwblokken_v1")
 
     def test_multiple_datasets_write_roles(self, engine, permission_graph, dbsession):
-        """
-        Prove that the write_{dataset.id} roles only have DML rights for their associated
-        dataset tables.
-        """
+        """Keep each dataset's write privileges confined to its own tables."""
 
         graph = permission_graph("afval.json", "parkeervakken.json")
         self.create_tables(graph)
@@ -1151,9 +1102,7 @@ class TestWritePermissions:
         )
 
     def test_permissions_support_shortnames(self, engine, permission_graph, dbsession):
-        """
-        Prove that table, and field permissions are set on the shortnamed field.
-        """
+        """Use physical shortnames when granting dataset write privileges."""
         graph = permission_graph("hr_auth.json")
         self.create_tables(graph)
 
@@ -1170,9 +1119,7 @@ class TestWritePermissions:
         )
 
     def test_setting_additional_grants(self, engine, permission_graph, dbsession, caplog):
-        """
-        Prove that additional grants can be set using the extra argument.
-        """
+        """Apply explicit additional grants alongside graph-derived grants."""
 
         graph = permission_graph("meetbouten.json")
         self.create_tables(graph)
@@ -1354,6 +1301,10 @@ def _check_truncate_permission_denied(engine, role, table):
 
 
 def _filter_grant_statements(caplog):
+    """Return sorted grant logs, excluding expected notices and revocations.
+
+    Reject duplicate non-write grants and clear captured logs for the next check.
+    """
     grants = sorted(
         m.replace("Executed --> ", "")
         for m in caplog.messages
