@@ -1,3 +1,9 @@
+# 2026-12-24 (10.0.0-rc5)
+
+* Add graph-based access policies for scope, profile, field, and mandatory-filter permissions, replacing legacy authorization helpers.
+* Apply database grants from canonical graphs and relational layouts, creating managed roles and revoking existing privileges before reapplying grants.
+* Simplify the permissions CLI to load a schema repository folder or URL, removing legacy role, scope, profile, dry-run, and partial-application options.
+
 # 2026-12-23 (10.0.0-rc4)
 
 * Plan relational layouts from graph datasets, preserving canonical origins and display identifiers in database projections.
