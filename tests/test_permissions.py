@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
 from psycopg.errors import DuplicateObject
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 from sqlalchemy.exc import ProgrammingError
 
 from schematools.cli import permissions_apply
@@ -188,6 +189,51 @@ def test_graph_and_profile_grants_use_supplied_deployment_origins(engine, dbsess
     )
     assert "GRANT SELECT (id) ON TABLE stage.city_points_v1_new TO scope_openbaar" in caplog.text
     assert "ON TABLE public." not in caplog.text
+
+
+@pytest.mark.parametrize("default_version", ["v1", "v2"])
+def test_profile_grants_use_default_version_bindings(monkeypatch, default_version):
+    dataset = Dataset("city", default_version_id=default_version)
+    table = Table("points", dataset=dataset)
+    key = Field("id", table=table)
+    table.fields = (key,)
+    table.identifier_fields = (key,)
+    dataset.versions = tuple(
+        DatasetVersion(version, (table,), dataset=dataset) for version in ("v1", "v2")
+    )
+    profile = Profile("view", scopes=frozenset({Scope("PROFILE/VIEW")}))
+    profile_dataset = ProfileDataset(
+        dataset,
+        Permission(PermissionLevel.READ),
+        profile=profile,
+    )
+    profile.datasets = {dataset.id: profile_dataset}
+    graph = Graph([dataset], profiles=[profile])
+    layout = plan_layout(
+        graph,
+        Deployment(
+            table_names={
+                ("city", version, "points"): f"city_points_{version}"
+                for version in ("v1", "v2")
+            },
+        ),
+    )
+    statements = []
+    monkeypatch.setattr(
+        "schematools.db.permissions._execute_grants",
+        lambda _conn, grants, **_kwargs: statements.extend(str(grant) for grant in grants),
+    )
+
+    apply_profile_permissions(
+        Mock(spec=Connection),
+        [profile],
+        graph.datasets,
+        layout=layout,
+    )
+
+    assert statements == [
+        f"GRANT SELECT ON TABLE public.city_points_{default_version} TO scope_profile_view"
+    ]
 
 
 def test_permissions_cli_applies_graph_permissions_end_to_end(

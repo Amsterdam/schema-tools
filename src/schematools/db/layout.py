@@ -168,6 +168,16 @@ class Layout:
                 return origin.table.dataset
         raise LookupError(f"Dataset {dataset!r} is absent from the layout.")
 
+    def dataset_tables(self, dataset: str) -> tuple[PhysicalTable, ...]:
+        """Return distinct physical tables across all versions of a dataset."""
+        return tuple(
+            {
+                (table.schema, table.name): table
+                for (dataset_id, _, _), table in self.bindings.items()
+                if dataset_id == dataset
+            }.values()
+        )
+
     def version(self, dataset: str, version: str) -> dict[str, PhysicalTable]:
         """Return physical tables keyed by projection ID for the requested dataset version."""
         return {

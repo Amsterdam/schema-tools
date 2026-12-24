@@ -289,11 +289,38 @@ def test_version_bindings_preserve_origins_for_shared_storage():
     assert physical.field_column(tables[1].fields[0]).name == "id"
     assert set(layout.version("city", "v1")) == {"points"}
     assert set(layout.version("city", "v2")) == {"points", "points_notes"}
+    assert layout.dataset_tables("city") == (
+        physical,
+        layout.table("city", "v2", "points_notes"),
+    )
     assert layout.origin("city", "v2", "points_notes").field is child
 
     tables[1].fields[0].type = "integer"
     with pytest.raises(ValueError, match="Conflicting layouts"):
         plan_layout(Graph([dataset]))
+
+
+def test_dataset_tables_deduplicate_shared_bindings_without_merging_schemas():
+    datasets = [Dataset("city"), Dataset("other")]
+    for dataset in datasets:
+        table = Table("points", dataset=dataset)
+        key = Field("id", table=table)
+        table.fields = (key,)
+        table.identifier_fields = (key,)
+        dataset.versions = tuple(
+            DatasetVersion(version, (table,), dataset=dataset)
+            for version in ("v1", "v2", "v3")
+        )
+    layout = plan_layout(
+        Graph(datasets),
+        Deployment(schema_names={("city", "v2", "points"): "stage"}),
+    )
+
+    assert layout.dataset_tables("city") == (
+        layout.table("city", "v1", "points"),
+        layout.table("city", "v2", "points"),
+    )
+    assert layout.table("city", "v1", "points") is layout.table("city", "v3", "points")
 
 
 @pytest.mark.parametrize(

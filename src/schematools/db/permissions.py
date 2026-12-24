@@ -23,17 +23,6 @@ logger = logging.getLogger(__name__)
 existing_roles = set()  # note: used as global cache!
 existing_sequences = {}
 
-def _projection(dataset: Dataset, layout: Layout):
-    tables = list(
-        {
-            (table.schema, table.name): table
-            for (dataset_id, _, _), table in layout.bindings.items()
-            if dataset_id == dataset.id
-        }.values()
-    )
-    return dataset, tables
-
-
 def _private_scopes(scopes):
     return frozenset(scope for scope in scopes if scope.id != PUBLIC_SCOPE)
 
@@ -106,10 +95,9 @@ def _collect_dataset_write_grants(
     conn: Connection, dataset: Dataset, *, layout: Layout
 ) -> list[_Grant]:
     """Sets write permissions for the indicated dataset."""
-    dataset, tables = _projection(dataset, layout)
     grantee = f"write_{to_snake_case(dataset.id)}"
     all_grants = []
-    for table in tables:
+    for table in layout.dataset_tables(dataset.id):
         all_grants.extend(
             _build_table_grants(
                 conn,
@@ -159,11 +147,10 @@ def _collect_dataset_grants(
         ]
     """
     grants = []
-    dataset, tables = _projection(dataset, layout)
-    for table in tables:
+    for table in layout.dataset_tables(dataset.id):
         origin = table.origin
         table_scopes = _private_scopes(origin.table.scopes) or dataset.scopes
-        if origin.purpose != "authored":
+        if origin.field is not None:
             table_scopes = _private_scopes(origin.field.scopes) or table_scopes
         column_scopes = {}
         for column in table.columns:
@@ -176,7 +163,7 @@ def _collect_dataset_grants(
             }:
                 continue
             scopes = _private_scopes(field.scopes)
-            if origin.purpose != "authored" and scopes == _private_scopes(origin.field.scopes):
+            if origin.field is not None and scopes == _private_scopes(origin.field.scopes):
                 continue
             if field.parent_field is not None and origin.purpose == "authored":
                 scopes = _private_scopes(field.parent_field.scopes) or scopes
@@ -225,13 +212,7 @@ def _collect_profile_grants(
         if profile_dataset.id not in datasets:
             continue
         dataset = datasets[profile_dataset.id]
-        node, projections = _projection(dataset, layout)
-        default_tables = {
-            table.id: table
-            for table in projections
-            if table.origin.table in node.tables
-            or any(origin.table in node.tables for origin in table.origins)
-        }
+        default_tables = layout.version(dataset.id, dataset.default_version)
 
         if profile_dataset.permissions.level >= PermissionLevel.LETTERS:
             # READ access on dataset level.
