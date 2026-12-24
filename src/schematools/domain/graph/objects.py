@@ -17,6 +17,24 @@ from schematools.exceptions import (
 from schematools.types import Faker, Permission, PermissionLevel, SemVer
 
 
+@dataclass(frozen=True, slots=True)
+class FieldItems:
+    """Supported scalar annotations on an array's item schema."""
+
+    type: str | None = None
+    title: str | None = None
+    description: str | None = None
+    format: str | None = None
+    unit: str | None = None
+    unit_type: str | None = None
+    multipleof: float | None = None
+    enum: tuple[Any, ...] | None = None
+    validation: Mapping[str, Any] = dataclass_field(default_factory=dict)
+    constraints: Mapping[str, Any] = dataclass_field(default_factory=dict)
+    metadata: Mapping[str, Any] = dataclass_field(default_factory=dict)
+    items: FieldItems | None = None
+
+
 @dataclass(slots=True, eq=False)
 class Field:
     """A field node whose references are wired during graph materialization."""
@@ -30,6 +48,7 @@ class Field:
     title: str | None = dataclass_field(default=None, kw_only=True)
     description: str | None = dataclass_field(default=None, kw_only=True)
     unit: str | None = dataclass_field(default=None, kw_only=True)
+    unit_type: str | None = dataclass_field(default=None, kw_only=True)
     shortname_override: str | None = dataclass_field(default=None, kw_only=True)
     required: bool = dataclass_field(default=False, kw_only=True)
     format: str | None = dataclass_field(default=None, kw_only=True)
@@ -39,9 +58,10 @@ class Field:
     provenance: str | None = dataclass_field(default=None, kw_only=True)
     crs_override: str | None = dataclass_field(default=None, kw_only=True)
     subfields: tuple[Field, ...] = dataclass_field(default=(), kw_only=True)
-    item_type: str | None = dataclass_field(default=None, kw_only=True)
-    item_definition: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
+    items: FieldItems | None = dataclass_field(default=None, kw_only=True)
+    validation: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
     constraints: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
+    metadata: Mapping[str, Any] = dataclass_field(default_factory=dict, kw_only=True)
     filter_scopes: frozenset[Scope] = dataclass_field(default=frozenset(), kw_only=True)
 
     def __repr__(self) -> str:
@@ -141,6 +161,10 @@ class Field:
         return self.type == "array"
 
     @property
+    def item_type(self) -> str | None:
+        return self.items.type if self.items is not None else None
+
+    @property
     def is_array_of_objects(self) -> bool:
         return self.is_array and self.item_type == "object"
 
@@ -197,6 +221,7 @@ class Table:
     derived_from: tuple[str, ...] = dataclass_field(default=(), kw_only=True)
     identifier_fields: tuple[Field, ...] = dataclass_field(default=(), kw_only=True)
     display_field: Field | None = dataclass_field(default=None, kw_only=True)
+    display_identifier: bool = dataclass_field(default=False, kw_only=True)
     temporal: Temporal | None = dataclass_field(default=None, kw_only=True)
     main_geometry_field: Field | None = dataclass_field(default=None, kw_only=True)
     related_main_geometry_field: Field | None = dataclass_field(

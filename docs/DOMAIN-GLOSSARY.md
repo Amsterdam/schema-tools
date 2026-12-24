@@ -110,8 +110,12 @@ from another field's value and the user's **Scopes**.
 ### Schema changes
 
 **Schema changes**:
-Changes to **Schema definitions** over time, including assessing compatibility
-with previous definitions and existing data.
+Changes to **Schema definitions** over time, including assessing
+**Schema compatibility** with previous definitions and existing data.
+
+**Schema compatibility**:
+The relationship between previous and incoming **Schema definitions**, describing
+whether changes preserve the structural expectations of existing records.
 
 **Breaking schema change**:
 A change to a **Schema definition** that is incompatible with its previous

@@ -36,7 +36,7 @@ flowchart BT
 
     subgraph planning["Domain and pure planning - no I/O"]
         direction LR
-        graphModel["Graph<br/>Schema meaning, access policy,<br/>schema-change decisions"]
+        graphModel["Graph<br/>Schema meaning, access policy,<br/>schema comparison and compatibility"]
         relational["Shared relational projection<br/>Physical layout and<br/>row/value mappings"]
         exportPlans["Exports<br/>Selection, output shape,<br/>artifact addressing"]
         graphModel ~~~ relational ~~~ exportPlans
@@ -162,12 +162,14 @@ contain neither live connections nor ORM classes.
 
 ## Schema changes ownership
 
-The [schema changes](DOMAIN-GLOSSARY.md#schema-changes) domain module in the Graph
-context decides compatibility and coordinated table migration, reset, or skip
-actions. It remains outside `Graph`. Shared relational projection planning
-owns the intended layout; schema-change planning decides what to do when that
-layout changes. The Django adapter owns migration autodetection, model states,
-app-registry handling, SQL generation, and execution.
+The [changes](DOMAIN-GLOSSARY.md#schema-changes) domain module in the Graph
+context compares authored schema meaning and determines compatibility, including
+reasons for breaking changes. It compares two `Graphs` and does not choose
+database operations. Shared relational projection defines the intended physical
+layout; a separate table-action planning step combines that layout with comparison
+results, previous table status, and deployment options to choose migration, reset
+(drop + replace), or skip actions. The Django adapter owns migration autodetection,
+model states, app-registry handling, SQL generation, and execution.
 
 The comparison baseline is the previous catalog schema definition, not a verified
 account of the physical database. [Schema import](OPERATIONS-GLOSSARY.md#import)
@@ -205,13 +207,6 @@ before mutation, identifying the target and relevant dataset/version contexts;
 do not apply a partial plan. Django import owns transaction boundaries and
 execution-error handling. Planning does not execute SQL or guarantee that
 deployment will succeed; it does not itself provide a dry-run command.
-
-The module provides depth at one planning seam: the interface is the test surface
-for compatibility and action decisions without Django, a database, or an app
-registry. This gives policy locality and callers leverage. Adapter integration
-tests retain coverage of actual columns, generated tables, multiple versions,
-flags, SQL suppression, and transaction behavior. Consumers use the planning
-interface rather than duplicating policy paths.
 
 Schema import orchestrates incoming definition materialization, catalog baseline
 materialization, schema-change planning, and metadata/deployment execution. The

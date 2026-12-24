@@ -20,6 +20,7 @@ from schematools.validation import (
     _identifier_properties,
     _postgres_identifier_length,
     validate_dataset,
+    validate_dataset_version_set,
     validate_dataset_versions_version,
     validate_schema_identifier,
     validate_table,
@@ -28,6 +29,28 @@ from schematools.validation import (
     validate_temporal_relations,
     validate_version_status_change,
 )
+
+
+@pytest.mark.parametrize(
+    ("previous", "current", "expected"),
+    [
+        ({"id": "dataset", "versions": {"v1": {}}}, {"versions": {"v1": {}}}, []),
+        ({"id": "dataset", "versions": {"v1": {}}}, {"versions": {"v1": {}, "v2": {}}}, []),
+        ({"id": "dataset", "versions": {"v1": {}, "v2": {}}}, {"versions": {"v2": {}}}, []),
+        (
+            {"id": "dataset", "versions": {"v1": {}}},
+            {"versions": {"v2": {}}},
+            [
+                (
+                    "Dataset 'dataset' cannot add and remove dataset versions in the same change "
+                    "(removed: v1; added: v2)."
+                )
+            ],
+        ),
+    ],
+)
+def test_validate_dataset_version_set(previous, current, expected):
+    assert validate_dataset_version_set(previous, current) == expected
 
 
 def test_camelcase() -> None:

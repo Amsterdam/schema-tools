@@ -1,6 +1,6 @@
 [project]
 name = "amsterdam-schema-tools"
-version = "9.14.11"
+version = "10.0.0-rc4"
 description = "Tools to work with Amsterdam Schema."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,12 +24,10 @@ dependencies = [
     "geoalchemy2==0.21.0",
     "jinja2==3.1.6",
     "jsonlines==4.0.0",
-    "jsonpath-rw==1.4.0",
     "jsonschema[format]==4.26.0",
     "mappyfile==1.2.0",
     "meteorjson[orjson] == 3.13.0",
     "more-ds==0.0.6",
-    "more-itertools==11.2.1",
     "pg-grant==0.4.0",
     "psycopg==3.3.10",
     "python-dateutil==4.0.0",

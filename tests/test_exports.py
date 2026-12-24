@@ -13,16 +13,16 @@ import orjson
 import pytest
 import sqlalchemy_utils
 from click.testing import CliRunner
+from geoalchemy2.elements import WKTElement
 from sqlalchemy import create_engine
 from sqlalchemy.sql import text
 
 from schematools.cli import export as export_cli
-from schematools.exports import export, logger
+from schematools.exports import export
 from schematools.exports.csv import CsvExporter
 from schematools.exports.geojson import GeoJsonExporter, _default, _dumps
 from schematools.exports.geopackage import GeopackageExporter
 from schematools.exports.jsonlines import JsonLinesExporter
-from schematools.importer.ndjson import NDJSONImporter
 from schematools.types import DatasetSchema, Export, ExportContext, Scope
 
 
@@ -83,6 +83,10 @@ def patch_find_scope_by_id(monkeypatch):
 
 
 class TestExports:
+    @pytest.fixture(autouse=True)
+    def _table_factory(self, create_schema_tables):
+        self.create_schema_tables = create_schema_tables
+
     @pytest.fixture
     def engine(self, db_url, sqlalchemy_keep_db):
         """Use a separate db for these tests, as they can interfere with the tests using the main
@@ -158,46 +162,98 @@ class TestExports:
         return factory
 
     @pytest.fixture
-    def meetbouten_content(self, here, engine, meetbouten_export_schema):
-        ndjson_path = here / "files" / "data" / "meetbouten.ndjson"
-        importer = NDJSONImporter(meetbouten_export_schema, engine)
-        importer.generate_db_objects("meetbouten", truncate=True, ind_extra_index=False)
-        importer.load_file(ndjson_path)
+    def meetbouten_content(self, engine, meetbouten_export_schema, create_schema_tables):
+        tables = create_schema_tables(meetbouten_export_schema)
+        with engine.begin() as connection:
+            connection.execute(
+                tables["meetbouten"].insert(),
+                {
+                    "identificatie": 1,
+                    "ligt_in_buurt_id": "10180001.1",
+                    "ligt_in_buurt_identificatie": "10180001",
+                    "ligt_in_buurt_volgnummer": 1,
+                    "merk_code": "12",
+                    "merk_omschrijving": "De meetbout",
+                    "geometrie": WKTElement("POINT(119434 487091.6)", srid=28992),
+                },
+            )
 
     @pytest.fixture
-    def fietspaaltjes_content(self, here, engine, fietspaaltjes_export_schema):
-        ndjson_path = here / "files" / "data" / "fietspaaltjes.ndjson"
-        importer = NDJSONImporter(fietspaaltjes_export_schema, engine)
-        importer.generate_db_objects("fietspaaltjes", truncate=True, ind_extra_index=False)
-        importer.load_file(ndjson_path)
+    def fietspaaltjes_content(self, engine, fietspaaltjes_export_schema, create_schema_tables):
+        tables = create_schema_tables(fietspaaltjes_export_schema)
+        with engine.begin() as connection:
+            connection.execute(
+                tables["fietspaaltjes"].insert(),
+                {
+                    "id": "Fietsplaatje record met display",
+                    "geometry": WKTElement("POINT(119434 487092.6)", srid=28992),
+                    "street": "Weesperplein",
+                    "at": "Geschutswerf",
+                    "area": "Amsterdam-Centrum",
+                    "score_2013": None,
+                    "score_current": "reference for DISPLAY FIELD",
+                    "count": 6,
+                    "paaltjes_weg": ["nu paaltje(s)"],
+                    "soort_paaltje": [
+                        "paaltje(s) ong. 75cm hoog",
+                        "verwijderde paaltjes",
+                    ],
+                    "uiterlijk": ["rood/wit"],
+                    "type": ["vast", "uitneembaar"],
+                    "ruimte": ["Voldoende: 1.6m of meer"],
+                    "markering": ["markering ontbreekt", "onvoldoende markering"],
+                    "beschadigingen": None,
+                    "veiligheid": ["overzichtelijke locatie"],
+                    "zicht_in_donker": ["onvoldoende reflectie op paal"],
+                    "soort_weg": ["rijbaan fiets+auto", "fietspad"],
+                    "noodzaak": ["nodig tegen sluipverkeer"],
+                },
+            )
 
     @pytest.fixture
-    def maingeo_receiver_content(self, here, engine, maingeo_receiver_export_schema):
-        ndjson_path = here / "files" / "data" / "maingeo_receiver.ndjson"
-        importer = NDJSONImporter(maingeo_receiver_export_schema, engine)
-        importer.generate_db_objects("maingeo_receiver", truncate=True, ind_extra_index=False)
-        importer.load_file(ndjson_path)
+    def maingeo_receiver_content(
+        self, engine, maingeo_receiver_export_schema, create_schema_tables
+    ):
+        tables = create_schema_tables(maingeo_receiver_export_schema)
+        with engine.begin() as connection:
+            connection.execute(
+                tables["maingeo_receiver"].insert(),
+                {"id": "1", "geo_source_id": "1"},
+            )
 
     @pytest.fixture
-    def geo_source_content(self, here, engine, geo_source_export_schema):
-        ndjson_path = here / "files" / "data" / "geo_source.ndjson"
-        importer = NDJSONImporter(geo_source_export_schema, engine)
-        importer.generate_db_objects("geo_source", truncate=True, ind_extra_index=False)
-        importer.load_file(ndjson_path)
+    def geo_source_content(self, engine, geo_source_export_schema, create_schema_tables):
+        tables = create_schema_tables(geo_source_export_schema)
+        with engine.begin() as connection:
+            connection.execute(
+                tables["geo_source"].insert(),
+                {
+                    "id": "1",
+                    "geometrie": WKTElement("POINT(121100 487460)", srid=28992),
+                },
+            )
 
     @pytest.fixture
-    def maingeo_receiver_local_content(self, here, engine, maingeo_receiver_local_export_schema):
-        importer = NDJSONImporter(maingeo_receiver_local_export_schema, engine)
-        maingeo_path = here / "files" / "data" / "maingeo_receiver_local.ndjson"
-        local_geometry_path = here / "files" / "data" / "geo_source_local.ndjson"
-
-        importer.generate_db_objects(
-            "maingeo_receiver_local", truncate=True, ind_extra_index=False
-        )
-        importer.load_file(maingeo_path)
-
-        importer.generate_db_objects("geo_source_local", truncate=False, ind_extra_index=False)
-        importer.load_file(local_geometry_path)
+    def maingeo_receiver_local_content(
+        self, engine, maingeo_receiver_local_export_schema, create_schema_tables
+    ):
+        tables = create_schema_tables(maingeo_receiver_local_export_schema)
+        with engine.begin() as connection:
+            connection.execute(
+                tables["maingeo_receiver_local"].insert(),
+                {"id": "1", "has_local_geometry_id": "1"},
+            )
+            connection.execute(
+                tables["geo_source_local"].insert(),
+                {
+                    "id": "1",
+                    "geometrie": WKTElement(
+                        "POLYGON((121100 487460,121110 487460,121110 487470,"
+                        "121100 487470,121100 487460))",
+                        srid=28992,
+                    ),
+                },
+            )
 
     @pytest.fixture
     def tmp_folder(self):
@@ -236,17 +292,9 @@ class TestExports:
         caplog,
     ):
         caplog.set_level(logging.INFO)
-        importer = NDJSONImporter(gebieden_export_schema, engine)
-        importer.generate_db_objects("bouwblokken", truncate=False, ind_extra_index=False)
-        importer.generate_db_objects("buurten", truncate=False, ind_extra_index=False)
-        importer.generate_db_objects("wijken", truncate=False, ind_extra_index=False)
-        importer.generate_db_objects("stadsdelen", truncate=False, ind_extra_index=False)
-        importer.generate_db_objects("ggw_gebieden", truncate=False, ind_extra_index=False)
-        importer = NDJSONImporter(meetbouten_export_schema, engine)
-        importer.generate_db_objects("meetbouten", truncate=False, ind_extra_index=False)
-        importer.generate_db_objects("metingen", truncate=False, ind_extra_index=False)
-        importer = NDJSONImporter(fietspaaltjes_export_schema, engine)
-        importer.generate_db_objects("fietspaaltjes", truncate=False, ind_extra_index=False)
+        self.create_schema_tables(gebieden_export_schema)
+        self.create_schema_tables(meetbouten_export_schema)
+        self.create_schema_tables(fietspaaltjes_export_schema)
         export(engine, storage_client, loader=export_schema_loader, cleanup=False)
         local_files = [
             "gebieden_v1_bouwblokken_openbaar.csv",
@@ -415,11 +463,7 @@ class TestExports:
         monkeypatch.setattr(version, "exports", [csv_export, jsonl_export])
 
         # Ensure all tables referenced by these exports exist in the DB.
-        importer = NDJSONImporter(meetbouten_export_schema, engine)
-        for table_id in sorted(set(csv_export.table_ids + jsonl_export.table_ids)):
-            if table_id == "meetbouten":
-                continue  # already created + populated by meetbouten_content
-            importer.generate_db_objects(table_id, truncate=False, ind_extra_index=False)
+        self.create_schema_tables(meetbouten_export_schema)
 
         def _boom(*_args, **_kwargs):
             raise RuntimeError("forced exporter failure")
@@ -553,23 +597,30 @@ class TestExports:
                 ",nodig tegen sluipverkeer\n"  # noodzaak: 1 item
             )
 
-    def test_csv_export_only_actual(self, gebieden_export_schema, create_context, engine):
+    def test_csv_export_only_actual(
+        self, gebieden_export_schema, create_context, engine, create_schema_tables
+    ):
         """Prove that csv export contains only the actual records, not the history."""
-        importer = NDJSONImporter(gebieden_export_schema, engine, logger=logger)
-        importer.generate_db_objects("ggw_gebieden", truncate=True, ind_extra_index=False)
+        tables = create_schema_tables(gebieden_export_schema)
         with engine.connect() as connection:
             connection.execute(
-                text(
-                    "INSERT INTO gebieden_ggw_gebieden_v1 (id, identificatie, volgnummer, "
-                    "begin_geldigheid, eind_geldigheid) VALUES (1, 'ggw_gebied1', 1, '2020-01-01', "
-                    "'2020-12-31')"
-                )
-            )
-            connection.execute(
-                text(
-                    "INSERT INTO gebieden_ggw_gebieden_v1 (id, identificatie, volgnummer, "
-                    "begin_geldigheid, eind_geldigheid) VALUES (2, 'ggw_gebied1', 2, '2021-01-01', NULL)"
-                )
+                tables["ggw_gebieden"].insert(),
+                [
+                    {
+                        "id": 1,
+                        "identificatie": "ggw_gebied1",
+                        "volgnummer": 1,
+                        "begin_geldigheid": "2020-01-01",
+                        "eind_geldigheid": "2020-12-31",
+                    },
+                    {
+                        "id": 2,
+                        "identificatie": "ggw_gebied1",
+                        "volgnummer": 2,
+                        "begin_geldigheid": "2021-01-01",
+                        "eind_geldigheid": None,
+                    },
+                ],
             )
             connection.commit()
         export_definition = next(
@@ -637,9 +688,7 @@ class TestExports:
         context = create_context(gebieden_export_schema, export_definition)
 
         # Ensure the DB tables exist so ogr2ogr can create layers.
-        importer = NDJSONImporter(gebieden_export_schema, context.engine)
-        for table_id in ("stadsdelen", "ggw_gebieden", "wijken"):
-            importer.generate_db_objects(table_id, truncate=False, ind_extra_index=False)
+        self.create_schema_tables(gebieden_export_schema)
 
         GeopackageExporter(context).export_tables()
         with closing(

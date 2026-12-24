@@ -1,6 +1,34 @@
+# 2026-12-23 (10.0.0-rc4)
+
+* Plan relational layouts from graph datasets, preserving canonical origins and display identifiers in database projections.
+* Migrate SQLAlchemy and Django factories, mock generation, and relation population to shared layouts, with backend-specific realization in adapters.
+
 # 2026-12-23 (9.14.11)
 
 * Security fix
+
+# 2026-12-22 (10.0.0-rc3)
+
+* Complete the graph-based schema import flow with canonical catalog snapshots and planned metadata, table, migration, reset, and view operations.
+* Add graph-based schema change analysis, physical table planning, Django model projections, and migration integration.
+* Remove legacy schema-loading paths from schema, table, and view imports while adding regression coverage for graph-planned behavior.
+
+# 2026-12-21 (10.0.0-rc2)
+
+* Added pure graph comparison and breaking-change analysis.
+* Added physical-table planning for migrations, resets, skips, creations, shared origins, and conflicting targets.
+* Routed imports without view creation through the planned metadata → migration/reset → creation flow.
+* Added graph-based Django model projections and updated standalone table creation while retaining Django migration execution behavior.
+* Added regression coverage for option combinations, shared tables, conflict preflight, resets, catalog baselines, and creation behavior.
+
+# 2026-12-14 (10.0.0-rc1)
+
+* Introduce `GraphRepository` and a fully resolved schema graph with shared object identities and explicit cache invalidation.
+* Keep graph domain objects free of I/O, legacy loaders and physical database projections.
+* Add filesystem, HTTP and database repository adapters with in-memory navigation after materialization.
+* Migrate metadata-only schema imports to full repository materialization, pre-write planning and atomic catalog updates.
+* Persist canonical graph snapshots for datasets, publishers, scopes and profiles, preserving table versions, relations, permissions and exports.
+* Refresh selected snapshots through regular imports, without legacy read fallbacks or historical data conversion.
 
 # 2026-12-09 (9.14.10)
 

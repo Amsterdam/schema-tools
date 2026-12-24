@@ -516,6 +516,13 @@ def validate_datasets(paths: tuple[str], prefix: str):
         previous_path = _get_prefixed_path(path, prefix)
         previous = read_json_path(previous_path)
         current = read_json_path(path)
+        version_set_errors = [
+            ValidationIssue.from_string(ve)
+            for ve in validation.validate_dataset_version_set(previous, current)
+        ]
+        if version_set_errors:
+            errors[path].extend(version_set_errors)
+            click.echo("Versions added and removed in the same operation.")
         for vmajor, current_version in current.get("versions").items():
             try:
                 previous_version = previous["versions"][vmajor]

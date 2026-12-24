@@ -2,156 +2,86 @@ from __future__ import annotations
 
 import logging
 import random
-from collections import defaultdict
 from typing import Any
 
-from schematools.contrib.django.factories import DjangoModelFactory
-from schematools.contrib.django.models import Dataset
-from schematools.types import DatasetTableSchema
+from schematools.contrib.django.factories import DjangoModelFactory, column_attribute
+from schematools.contrib.django.models import Dataset, DynamicModel
+from schematools.db.layout import PhysicalTable
+from schematools.naming import to_snake_case
 
 logger = logging.getLogger(__name__)
 
 
-def add_temporal_attrs(
-    field_name: str, value: Any, attrs: dict[str, Any], target_table: DatasetTableSchema
-):
-    """Add extra temporal attributes if target_table is temporal."""
-    temporal_attrs = {}
-    if temporal := target_table.temporal:
-        temporal_identifier = temporal.identifier
-        try:
-            # The identificatie is one of the element of table.identifier
-            identificatie = (set(target_table.identifier) - {temporal_identifier}).pop()
-        except KeyError:
-            logger.exception(
-                "The temporal table `{target_table.name}` should have a composite key."
-            )
-        for postfix in (identificatie, temporal_identifier):
-            try:
-                postfix_value = getattr(value, postfix)
-            except AttributeError:
-                field_info = f"{target_table.name}:{field_name}"
-                logger.warning(
-                    "Skipping temporal attribute mocking for `%s` `%s`", field_info, postfix
-                )
-                return attrs
-            temporal_attrs[field_name + "_" + postfix] = postfix_value
-    return attrs | temporal_attrs
+def _relation_values(model: type[DynamicModel], name: str, value: DynamicModel) -> dict[str, Any]:
+    table: PhysicalTable = model._projection
+    orm_field = model._meta.get_field(name)
+    column = orm_field.projection_column
+    relation = next(item for item in table.relationships if item.column == column.name)
+    attrs = {orm_field.attname: orm_field.target_field.value_from_object(value)}
+    if relation.loose:
+        return attrs
+    target: PhysicalTable = value._projection
+    for key in relation.target_fields:
+        path = (*column.origin.path, key.id)
+        for part in table.columns:
+            if part.origin.path == path:
+                target_column = target.source_column((key.id,))
+                target_field = value._meta.get_field(column_attribute(target, target_column))
+                attrs[column_attribute(table, part)] = target_field.value_from_object(value)
+    return attrs
 
 
 def relate_datasets(*datasets: Dataset) -> None:
-    """Add relations to the datasets.
-
-    There is one caveat. Because we are using the Django ORM,
-    we do not have models for the extra through tabels for the 1-N models,
-    that are added for the BenK related models.
-    So these through tables cannot be filled with mock data.
-    """
-    models = defaultdict(dict)
+    """Relate mock rows through resolved ORM attributes, never SQL shortnames."""
+    factories = []
     for dataset in datasets:
         if not dataset.enable_db:
             logger.warning("Skipping `%s`, `enable_db` is False", dataset.name)
             continue
-
         factory = DjangoModelFactory(dataset)
-        for cls in factory.build_models():
-            models[dataset.name][cls._meta.model_name] = cls
+        factory.build_models()
+        factory.set_version(factory.schema.default_version)
+        factories.append(factory)
 
-    for dataset in datasets:
-        dataset_schema = dataset.schema
-        for table in dataset_schema.tables:
-            model = models[dataset_schema.db_name][
-                table.db_name_variant(with_dataset_prefix=False, with_version=False)
-            ]
-            for f in table.fields:
-                field_name = f.python_name
-
-                if f.relation is not None:
-                    # We need to get the related_model via the field on the source model
-                    # For some reason, getting the related_model from the `models` dict
-                    # does not work. The model class seems to be identical,
-                    # however the check that Django applies is failing.
-                    # Presumably because models are reloaded
-                    # (Django warns about this during startup).
-                    related_model = model._meta.get_field(field_name).remote_field.model
-
-                    if isinstance(related_model, str):
-                        logger.warning(
-                            "Model `%s` cannot be resolved, relating will be skipped",
-                            related_model,
-                        )
-                        continue
-
-                    try:
-                        values = list(related_model.objects.all())
-                        nulled_objects = list(model.objects.all())
-                    except ValueError as e:
-                        message = str(e)
-                        logger.warning("Values cannot be obtained: %s", message)
-                        break
-
-                    objs = []
-                    if not values:
-                        logger.warning("Skipping relate for %s, reason: no values", related_model)
-                        continue
-                    for obj in nulled_objects:
-                        value = random.choice(values)  # noqa: S311 # nosec: B311
-                        attrs = {field_name: value}
-                        # Add the extra temporal fields that are stored separately
-                        # on the object if applicable
-                        if not f.is_loose_relation:
-                            attrs = add_temporal_attrs(field_name, value, attrs, f.related_table)
-
-                        for attr_name, attr_value in attrs.items():
-                            setattr(
-                                obj,
-                                attr_name,
-                                attr_value,
-                            )
-                        objs.append(obj)
-
-                    if nulled_objects:
-                        model.objects.bulk_update(objs, attrs.keys())
-
-                elif f.nm_relation is not None:
-                    target_model = model._meta.get_field(field_name).remote_field.model
-                    if isinstance(target_model, str):
-                        logger.warning(
-                            "Skipping relate for %s, reason: model not loaded.", target_model
-                        )
-                        continue
-                    target_values = target_model.objects.all()
-                    source_values = model.objects.all()
-                    m2m_descriptor = getattr(model, field_name)
-                    through_model = m2m_descriptor.through
-
-                    objs = []
-                    source_id = table.db_name_variant(
-                        with_dataset_prefix=False, with_version=False, postfix="_id"
+    for factory in factories:
+        models = {
+            cls._meta.model_name: cls
+            for cls in factory.models
+            if cls._meta.app_label == factory.get_app_label(factory.schema)
+        }
+        for table in factory.schema.tables:
+            model = models[to_snake_case(table.id)]
+            for field in table.fields:
+                if field.relation is None:
+                    continue
+                field_name = to_snake_case(field.id)
+                orm_field = model._meta.get_field(field_name)
+                related_model = orm_field.remote_field.model
+                if isinstance(related_model, str):
+                    logger.warning(
+                        "Model `%s` cannot be resolved, relating will be skipped", related_model
                     )
-                    target_id = field_name + "_id"
-
-                    # first delete all relations
+                    continue
+                targets = list(related_model.objects.all())
+                if not targets:
+                    logger.warning("Skipping relate for %s, reason: no values", related_model)
+                    continue
+                if field.nm_relation is None:
+                    objects = []
+                    for obj in model.objects.all():
+                        value = random.choice(targets)  # noqa: S311
+                        attrs = _relation_values(model, field_name, value)
+                        for name, value in attrs.items():
+                            setattr(obj, name, value)
+                        objects.append(obj)
+                    if objects:
+                        model.objects.bulk_update(objects, attrs.keys())
+                else:
+                    through_model = orm_field.remote_field.through
+                    source_name, target_name = orm_field.remote_field.through_fields
                     through_model.objects.all().delete()
-                    for source_value in source_values:
-                        target_value = random.choice(target_values)  # noqa: S311, # nosec B311
-                        attrs = {source_id: source_value.pk, target_id: target_value.pk}
-                        # Add the extra temporal fields that are stored separately
-                        # on the object if applicable. This needs to be done for
-                        # the source and target side of the relation.
-                        if not f.is_loose_relation:
-                            attrs = add_temporal_attrs(
-                                table.db_name_variant(
-                                    with_dataset_prefix=False, with_version=False
-                                ),
-                                source_value,
-                                attrs,
-                                table,
-                            )
-                            attrs = add_temporal_attrs(
-                                field_name, target_value, attrs, f.related_table
-                            )
-                        objs.append(through_model.objects.create(**attrs))
-
-                    if objs:
-                        through_model.objects.bulk_update(objs, attrs.keys())
+                    for source in model.objects.all():
+                        target = random.choice(targets)  # noqa: S311
+                        attrs = _relation_values(through_model, source_name, source)
+                        attrs.update(_relation_values(through_model, target_name, target))
+                        through_model.objects.create(**attrs)

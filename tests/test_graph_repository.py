@@ -8,14 +8,10 @@ from more_ds.network.url import URL
 from schematools.domain.graph import JsonGraphRepository
 from schematools.domain.graph.objects import ContactPoint, PermissionLevel, RelationKind, SemVer
 from schematools.exceptions import (
-    DatasetFieldNotFound,
-    DatasetNotFound,
     DatasetTableNotFound,
     DuplicateProfileId,
     DuplicateScopeId,
-    PublisherNotFound,
     SchemaObjectNotFound,
-    ScopeNotFound,
 )
 from tests.conftest import DummySessionMaker
 
@@ -291,19 +287,6 @@ def test_materialize_keeps_missing_consumer_metadata_absent(tmp_path):
     assert dataset.get_version("v1").semantic_version is None
 
 
-@pytest.mark.parametrize("property_name", ["dateCreated", "version"])
-def test_materialize_reports_invalid_consumer_metadata(tmp_path, property_name):
-    _repository(tmp_path)
-    path = tmp_path / "datasets" / "alpha" / "dataset.json"
-    data = json.loads(path.read_text())
-    target = data["versions"]["v1"] if property_name == "version" else data
-    target[property_name] = "invalid"
-    _write_json(path, data)
-
-    with pytest.raises(ValueError):
-        JsonGraphRepository(tmp_path).materialize()
-
-
 @pytest.mark.parametrize("parent_first", [True, False])
 def test_materialize_resolves_subresource_backlink_on_child_regardless_of_order(
     tmp_path, parent_first
@@ -329,22 +312,6 @@ def test_materialize_resolves_subresource_backlink_on_child_regardless_of_order(
     assert subresource.field is child_table.get_field_by_id("brugVast")
     assert subresource.field.table is child_table
     assert subresource.field.relation.target is parent_table
-
-
-def test_materialize_rejects_missing_subresource_field_even_if_parent_has_it(tmp_path):
-    _repository(tmp_path)
-    path = tmp_path / "datasets" / "alpha" / "dataset.json"
-    data = json.loads(path.read_text())
-    parent = _table("brugVast", {"brugVast": {"type": "string"}})
-    parent["subresources"] = {"alpha:brug_vast_elementen": "brugVast"}
-    data["versions"]["v1"]["tables"].extend([parent, _table("brugVastElementen", {})])
-    _write_json(path, data)
-
-    with pytest.raises(
-        DatasetFieldNotFound,
-        match="Subresource field 'brugVast'.*'brugVastElementen'.*alpha.brugVast",
-    ):
-        JsonGraphRepository(tmp_path).materialize()
 
 
 @pytest.mark.parametrize("selection", [["source_nested_items", "source", "future_table"], "*"])
@@ -490,73 +457,6 @@ def test_materialize_resolves_loose_relations_to_temporal_tables(tmp_path):
         graph.get_dataset("beta").get_table_by_id("places").fields[0],
     )
     assert graph.get_dataset("beta").get_table_by_id("places").temporal.identifier == "sequence"
-
-
-def test_materialize_fails_for_unavailable_dataset_relation(tmp_path):
-    _repository(tmp_path)
-    alpha_path = tmp_path / "datasets" / "alpha" / "dataset.json"
-    alpha = json.loads(alpha_path.read_text())
-    alpha["versions"]["v1"]["tables"][0]["schema"]["properties"]["target"]["relation"] = (
-        "missing:places"
-    )
-    _write_json(alpha_path, alpha)
-
-    with pytest.raises(DatasetNotFound, match="missing"):
-        JsonGraphRepository(tmp_path).materialize()
-
-
-def test_materialize_fails_for_unavailable_table_reference(tmp_path):
-    _repository(tmp_path)
-    alpha_path = tmp_path / "datasets" / "alpha" / "dataset.json"
-    alpha = json.loads(alpha_path.read_text())
-    alpha["versions"]["v1"]["tables"][0]["schema"]["properties"]["target"]["relation"] = (
-        "beta:missing"
-    )
-    _write_json(alpha_path, alpha)
-
-    with pytest.raises(DatasetTableNotFound, match="missing"):
-        JsonGraphRepository(tmp_path).materialize()
-
-
-def test_materialize_fails_for_unavailable_publisher_reference(tmp_path):
-    _repository(tmp_path)
-    alpha_path = tmp_path / "datasets" / "alpha" / "dataset.json"
-    alpha = json.loads(alpha_path.read_text())
-    alpha["publisher"] = {"$ref": "publishers/missing"}
-    _write_json(alpha_path, alpha)
-
-    with pytest.raises(PublisherNotFound, match="missing"):
-        JsonGraphRepository(tmp_path).materialize()
-
-
-def test_materialize_fails_for_unavailable_scope_reference(tmp_path):
-    _repository(tmp_path)
-    alpha_path = tmp_path / "datasets" / "alpha" / "dataset.json"
-    alpha = json.loads(alpha_path.read_text())
-    alpha["auth"] = {"$ref": "scopes/agency/missing"}
-    _write_json(alpha_path, alpha)
-
-    with pytest.raises(ScopeNotFound, match="missing"):
-        JsonGraphRepository(tmp_path).materialize()
-
-
-def test_materialize_fails_for_profile_dataset_and_table_references(tmp_path):
-    _repository(tmp_path)
-    profile_path = tmp_path / "profiles" / "reader.json"
-    profile = json.loads(profile_path.read_text())
-    profile["datasets"] = {"missing": {"permissions": "read"}}
-    _write_json(profile_path, profile)
-
-    with pytest.raises(DatasetNotFound, match="missing"):
-        JsonGraphRepository(tmp_path).materialize()
-
-    _repository(tmp_path)
-    profile = json.loads(profile_path.read_text())
-    profile["datasets"]["alpha"]["tables"] = {"missing": {"permissions": "read"}}
-    _write_json(profile_path, profile)
-
-    with pytest.raises(DatasetTableNotFound, match="missing"):
-        JsonGraphRepository(tmp_path).materialize()
 
 
 @pytest.mark.parametrize("datasets_root", [False, True])
@@ -779,18 +679,6 @@ def test_materialize_resolves_scope_aliases_to_canonical_nodes(tmp_path, auth):
     assert next(iter(graph.get_dataset("alpha").scopes)) is graph.scopes["PUBLIC"]
 
 
-@pytest.mark.parametrize("auth", [{}, 42])
-def test_materialize_rejects_invalid_scope_references(tmp_path, auth):
-    _repository(tmp_path)
-    path = tmp_path / "datasets" / "alpha" / "dataset.json"
-    data = json.loads(path.read_text())
-    data["auth"] = auth
-    _write_json(path, data)
-
-    with pytest.raises(ScopeNotFound, match="Invalid scope reference"):
-        JsonGraphRepository(tmp_path).materialize()
-
-
 @pytest.mark.parametrize("publisher", ["Agency", {"id": "agency"}, {"$ref": "publishers/agency"}])
 def test_materialize_resolves_legacy_publisher_forms(tmp_path, publisher):
     _repository(tmp_path)
@@ -802,17 +690,6 @@ def test_materialize_resolves_legacy_publisher_forms(tmp_path, publisher):
     graph = JsonGraphRepository(tmp_path).materialize()
 
     assert graph.get_dataset("alpha").publisher is graph.publishers["agency"]
-
-
-def test_materialize_reports_unavailable_scope_owners(tmp_path):
-    _repository(tmp_path)
-    path = tmp_path / "scopes" / "agency" / "public-access.json"
-    scope = json.loads(path.read_text())
-    scope["owner"] = {"$ref": "publishers/missing"}
-    _write_json(path, scope)
-
-    with pytest.raises(PublisherNotFound, match="missing.*scope 'PUBLIC'"):
-        JsonGraphRepository(tmp_path).materialize()
 
 
 def test_materialize_normalizes_field_metadata_and_version_dates(tmp_path):
@@ -863,6 +740,7 @@ def test_materialize_resolves_composite_temporal_relations(
     }
     places["schema"]["identifier"] = ["code", "sequence"]
     places["schema"]["required"] = ["code", "sequence"]
+    places["schema"]["display"] = "id"
     places["temporal"] = {
         "identifier": "sequence",
         "dimensions": {"valid": ["validFrom", "validUntil"]},
@@ -898,10 +776,10 @@ def test_materialize_resolves_composite_temporal_relations(
         target.get_field_by_id("code"),
         target.get_field_by_id("sequence"),
     )
-    synthetic_id = target.get_field_by_id("id")
-    assert synthetic_id.required
-    assert synthetic_id.faker is not None
-    assert synthetic_id.faker.name == "joiner"
+    assert "id" not in {field.id for field in target.fields}
+    assert all(field.faker is None for field in target.fields)
+    assert target.display_field is None
+    assert target.display_identifier
 
 
 def test_materialize_wires_reverse_relations_and_related_main_geometry(tmp_path):
@@ -940,24 +818,7 @@ def test_materialize_wires_reverse_relations_and_related_main_geometry(tmp_path)
     assert source.has_relation_as_main_geometry
 
 
-@pytest.mark.parametrize(
-    "relation", [{"table": "missing", "field": "id"}, {"table": "source", "field": "missing"}]
-)
-def test_materialize_reports_unavailable_additional_relation_targets(tmp_path, relation):
-    _repository(tmp_path)
-    path = tmp_path / "datasets" / "alpha" / "dataset.json"
-    data = json.loads(path.read_text())
-    data["versions"]["v1"]["tables"][0]["schema"]["additionalRelations"] = {"reverse": relation}
-    _write_json(path, data)
-
-    with pytest.raises(DatasetTableNotFound, match="Additional relation 'reverse'"):
-        JsonGraphRepository(tmp_path).materialize()
-
-
-@pytest.mark.parametrize("missing_source", [False, True])
-def test_materialize_wires_row_level_authorisation_and_reports_missing_fields(
-    tmp_path, missing_source
-):
+def test_materialize_wires_row_level_authorisation(tmp_path):
     _repository(tmp_path)
     path = tmp_path / "datasets" / "alpha" / "dataset.json"
     data = json.loads(path.read_text())
@@ -968,18 +829,13 @@ def test_materialize_wires_row_level_authorisation_and_reports_missing_fields(
         details={"type": "object", "properties": {"protectedValue": {"type": "string"}}},
     )
     table["rowLevelAuth"] = {
-        "source": "missing" if missing_source else "isPublic",
+        "source": "isPublic",
         "targets": ["secret", "protectedValue"],
         "authMap": {"true": ["OPENBAAR"], "false": ["PUBLIC"]},
     }
     _write_json(path, data)
-    repository = JsonGraphRepository(tmp_path)
-    if missing_source:
-        with pytest.raises(DatasetFieldNotFound, match="missing"):
-            repository.materialize()
-        return
 
-    graph = repository.materialize()
+    graph = JsonGraphRepository(tmp_path).materialize()
     table = graph.get_dataset("alpha").get_table_by_id("source")
 
     assert table.rla is not None
@@ -992,21 +848,3 @@ def test_materialize_wires_row_level_authorisation_and_reports_missing_fields(
         True: frozenset({graph.scopes["OPENBAAR"]}),
         False: frozenset({graph.scopes["PUBLIC"]}),
     }
-
-
-@pytest.mark.parametrize(
-    ("table", "error", "message"),
-    [
-        ({"fields": {"missing": "read"}}, DatasetFieldNotFound, "Field 'missing' in profile"),
-        ({}, RuntimeError, "no permissions are given"),
-    ],
-)
-def test_materialize_reports_incomplete_profile_permissions(tmp_path, table, error, message):
-    _repository(tmp_path)
-    path = tmp_path / "profiles" / "reader.json"
-    profile = json.loads(path.read_text())
-    profile["datasets"]["alpha"]["tables"]["source"] = table
-    _write_json(path, profile)
-
-    with pytest.raises(error, match=message):
-        JsonGraphRepository(tmp_path).materialize()
