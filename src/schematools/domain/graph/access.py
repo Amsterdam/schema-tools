@@ -25,6 +25,15 @@ def _none_permission() -> Permission:
     return Permission(PermissionLevel.NONE)
 
 
+def _field_path(field: Field) -> tuple[str, ...]:
+    path = []
+    current: Field | None = field
+    while current is not None:
+        path.append(current.id)
+        current = current.parent_field
+    return tuple(reversed(path))
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class AccessPolicy:
     """Evaluate permissions for one set of request facts against a graph.
@@ -151,6 +160,7 @@ class AccessPolicy:
             return Permission(PermissionLevel.highest, source=source)
 
         max_permission = _none_permission()
+        field_path = _field_path(field)
         for profile_dataset in self.get_active_profile_datasets(field.table.dataset.id):
             if max_permission.level is PermissionLevel.highest:
                 break
@@ -161,7 +171,14 @@ class AccessPolicy:
             if not self.may_include_profile_table(profile_table):
                 continue
 
-            field_permission = profile_table.field_permissions.get(field)
+            field_permission = next(
+                (
+                    permission
+                    for profile_field, permission in profile_table.field_permissions.items()
+                    if _field_path(profile_field) == field_path
+                ),
+                None,
+            )
             if field_permission is not None:
                 max_permission = max(max_permission, field_permission)
             elif profile_table.permissions and (

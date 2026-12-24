@@ -14,6 +14,7 @@ from schematools.domain.graph.objects import (
     Scope,
     Table,
 )
+from schematools.types import SemVer
 
 
 def _graph_with_profile():
@@ -257,3 +258,38 @@ def test_direct_authorization_overrides_restricted_profile_permissions():
         assert policy.has_field_access(field) == Permission(
             PermissionLevel.READ, source="field.auth"
         )
+
+
+def test_profile_field_permission_matches_equivalent_fields_across_versions():
+    dataset = Dataset("roads", default_version_id="v1")
+    tables = []
+    fields = []
+    for table_version in ("1.0.0", "2.0.0"):
+        table = Table("routes", dataset=dataset, version=SemVer(table_version))
+        identifier = Field("id", table=table)
+        address = Field("address", table=table)
+        table.fields = (identifier, address)
+        table.identifier_fields = (identifier,)
+        tables.append(table)
+        fields.append(address)
+    dataset.versions = tuple(
+        DatasetVersion(version_id, (table,), dataset=dataset)
+        for version_id, table in zip(("v1", "v2"), tables, strict=True)
+    )
+
+    profile_scope = Scope("PROFILE/VIEW")
+    profile = Profile("view", scopes=frozenset({profile_scope}))
+    profile_dataset = ProfileDataset(dataset, profile=profile)
+    profile_table = ProfileTable(
+        tables[0],
+        Permission(PermissionLevel.READ),
+        field_permissions={fields[0]: Permission(PermissionLevel.ENCODED)},
+        dataset=profile_dataset,
+    )
+    profile_dataset.tables = {tables[0].id: profile_table}
+    profile.datasets = {dataset.id: profile_dataset}
+    graph = Graph([dataset], scopes=[profile_scope], profiles=[profile])
+    policy = AccessPolicy(graph, ["PROFILE/VIEW"])
+
+    assert policy.has_field_access(fields[0]) == Permission(PermissionLevel.ENCODED)
+    assert policy.has_field_access(fields[1]) == Permission(PermissionLevel.ENCODED)
