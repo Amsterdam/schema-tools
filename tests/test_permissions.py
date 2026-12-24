@@ -193,7 +193,7 @@ def test_graph_and_profile_grants_use_supplied_deployment_origins(engine, dbsess
 
 
 @pytest.mark.parametrize("default_version", ["v1", "v2"])
-def test_profile_grants_use_default_version_bindings(monkeypatch, default_version):
+def test_dataset_profile_grants_cover_all_version_bindings(monkeypatch, default_version):
     dataset = Dataset("city", default_version_id=default_version)
     table = Table("points", dataset=dataset)
     key = Field("id", table=table)
@@ -233,7 +233,8 @@ def test_profile_grants_use_default_version_bindings(monkeypatch, default_versio
     )
 
     assert statements == [
-        f"GRANT SELECT ON TABLE public.city_points_{default_version} TO scope_profile_view"
+        "GRANT SELECT ON TABLE public.city_points_v1 TO scope_profile_view",
+        "GRANT SELECT ON TABLE public.city_points_v2 TO scope_profile_view",
     ]
 
 

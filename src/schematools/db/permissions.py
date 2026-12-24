@@ -198,11 +198,12 @@ def _collect_profile_grants(
     *,
     layout: Layout,
 ) -> list[_Grant]:
-    """Build profile read grants using each dataset's default-version bindings.
+    """Build profile read grants using each dataset's physical bindings.
 
     Ignore profile datasets absent from ``datasets``. Dataset-wide permissions
-    cover all default-version projections, including nested and through tables;
-    other rules select individual tables or field columns through the layout.
+    cover all projections across versions, including nested and through tables;
+    explicit table rules select default-version tables or field columns through
+    the layout.
 
     Table rules with mandatory filter sets grant access to ``.filtered`` roles.
     The application must enforce those filters and any field-value restrictions:
@@ -218,16 +219,16 @@ def _collect_profile_grants(
             continue
         dataset = datasets[profile_dataset.id]
         default_tables = layout.version(dataset.id, dataset.default_version)
+        dataset_tables = layout.dataset_tables(dataset.id)
 
         if profile_dataset.permissions.level >= PermissionLevel.LETTERS:
             # READ access on dataset level.
             # Giving read access to a whole dataset.
-            for table in default_tables.values():
+            for table in dataset_tables:
                 grants.extend(_build_table_grants(conn, table, ["SELECT"], grantees))
         else:
-            dataset_tables = default_tables
             for profile_table in profile_dataset.tables.values():
-                table = dataset_tables[profile_table.id]
+                table = default_tables[profile_table.id]
                 table_grantees = (
                     [f"{s}.filtered" for s in grantees]
                     if profile_table.mandatory_filtersets
