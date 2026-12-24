@@ -695,6 +695,46 @@ def test_profiles_permissions_exports_and_row_authorisation(domain_dataset):
     assert table.rla.auth_map[True] is table.scopes
 
 
+def test_permission_level_ordering() -> None:
+    assert sorted(PermissionLevel) == [
+        PermissionLevel.NONE,
+        PermissionLevel.SUBOBJECTS_ONLY,
+        PermissionLevel.LETTERS,
+        PermissionLevel.RANDOM,
+        PermissionLevel.ENCODED,
+        PermissionLevel.READ,
+    ]
+    assert PermissionLevel.highest is PermissionLevel.READ
+    assert PermissionLevel.highest is max(PermissionLevel)
+
+
+@pytest.mark.parametrize(
+    ("value", "level", "parameter", "source"),
+    [
+        (None, PermissionLevel.NONE, None, "schema"),
+        ("read", PermissionLevel.READ, None, "profile"),
+        ("letters:3", PermissionLevel.LETTERS, "3", "profile"),
+    ],
+)
+def test_permission_parsing_preserves_parameters_and_sources(value, level, parameter, source):
+    permission = Permission.from_string(value, source="profile")
+
+    assert permission.level is level
+    assert permission.sub_value == parameter
+    assert permission.source == source
+    assert bool(permission) is (level is not PermissionLevel.NONE)
+
+
+def test_permission_precedence_ignores_diagnostic_source():
+    restricted = Permission.from_string("letters:3", source="profile.field")
+    read = Permission.from_string("read", source="profile.table")
+
+    assert max(restricted, read) is read
+    assert read == Permission(PermissionLevel.READ, source="dataset.auth")
+    with pytest.raises(ValueError, match="Invalid permission"):
+        PermissionLevel.from_string("subobjects_only")
+
+
 @pytest.mark.parametrize("cls", [Dataset, Table, Field, Profile])
 def test_domain_nodes_do_not_expose_auth(cls):
     assert not hasattr(cls, "auth")

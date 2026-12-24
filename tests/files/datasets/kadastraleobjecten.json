@@ -112,8 +112,7 @@
                 "relation": "brk:kadastraleobjecten",
                 "description": "Onderliggende percelen. Alleen gevuld wanneer het beschreven kadastrale object een A-perceel betreft."
               }
-            },
-            "mainGeometry": "geometrie"
+            }
           },
           "status": "stable"
         }

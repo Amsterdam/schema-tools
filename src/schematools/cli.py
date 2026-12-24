@@ -24,11 +24,12 @@ from sqlalchemy.future import create_engine
 
 from schematools import (
     COMPATIBLE_METASCHEMAS,
-    DEFAULT_PROFILE_URL,
     DEFAULT_SCHEMA_URL,
     ckan,
     validation,
 )
+from schematools.db.permissions import apply_schema_and_profile_permissions
+from schematools.domain.graph import JsonGraphRepository
 from schematools.exceptions import (
     DatasetNotFound,
     DuplicateScopeId,
@@ -39,18 +40,15 @@ from schematools.exceptions import (
 from schematools.exports import export_tables
 from schematools.loaders import (
     FileSystemSchemaLoader,
-    get_profile_loader,
     get_schema_loader,
     read_json_path,
 )
-from schematools.permissions.db import apply_schema_and_profile_permissions
 from schematools.types import (
     DatasetSchema,
     DatasetTableSchema,
     Export,
     ExportContext,
     ExportFileType,
-    ProfileSchema,
     Publisher,
     Scope,
     SemVer,
@@ -85,16 +83,6 @@ option_schema_url = click.option(
 
 argument_dataset_id = click.argument(
     "dataset_id",
-)
-
-option_profile_url = click.option(
-    "--profile-url",
-    envvar="PROFILE_URL",
-    default=DEFAULT_PROFILE_URL,
-    show_default=True,
-    required=True,
-    help="Url where valid amsterdam profile files are found. "
-    "PROFILE_URL can also be provided as environment variable.",
 )
 
 argument_profile_location = click.argument(
@@ -303,60 +291,7 @@ def permissions() -> None:
 @permissions.command("apply")
 @option_db_url
 @option_schema_url
-@option_profile_url
-@click.option(
-    "--schema-filename",
-    is_flag=False,
-    help="Filename of local Amsterdam Schema (single dataset)."
-    " If specified, it will be used instead of schema-url",
-)
-@click.option(
-    "--profile-filename",
-    is_flag=False,
-    help="Filename of local Profile. If specified, it will be used instead of profile-url",
-)
-@click.option(
-    "--auto",
-    is_flag=True,
-    default=False,
-    help="Grant each scope X to their associated db role scope_x.",
-)
-@click.option(
-    "--role",
-    is_flag=False,
-    default="",
-    help="Role to receive grants. Ignored when --auto=True",
-)
-@click.option(
-    "--scope",
-    is_flag=False,
-    default="",
-    help="Scope to be granted. Ignored when --auto=True",
-)
-@click.option(
-    "--execute/--dry-run",
-    default=False,
-    help="Execute SQL statements or dry-run [default]",
-)
-@click.option(
-    "--read/--no-read",
-    "set_read_permissions",
-    default=True,
-    help="Set read permissions [default=read]",
-)
-@click.option(
-    "--write/--no-write",
-    "set_write_permissions",
-    default=True,
-    help="Set dataset-level write permissions [default=write]",
-)
-@click.option("--create-roles", is_flag=True, default=False, help="Create missing postgres roles")
-@click.option(
-    "--revoke",
-    is_flag=True,
-    default=False,
-    help="Before granting new permissions, revoke first all previous table and column permissions",
-)
+@click.argument("schema_folder", required=False, type=click.Path(file_okay=False))
 @click.option("-v", "--verbose", count=True)
 @click.option(
     "-a",
@@ -371,71 +306,44 @@ def permissions() -> None:
 def permissions_apply(
     db_url: str,
     schema_url: str,
-    profile_url: str,
-    schema_filename: str,
-    profile_filename: str,
-    auto: bool,
-    role: str,
-    scope: str,
-    execute: bool,
-    create_roles: bool,
-    set_read_permissions: bool,
-    set_write_permissions: bool,
-    revoke: bool,
+    schema_folder: str | None,
     verbose: int,
     additional_grants: tuple[str] = (),
 ) -> None:
-    """Set permissions for a postgres role.
+    """Apply schema and profile permissions to the database.
 
-    This is based on a scope from Amsterdam Schema or Profiles.
+    SCHEMA_FOLDER selects a local repository containing datasets and profiles
+    directories. When omitted, use the configured schema URL.
+
+    Always execute: revoke table and sequence privileges in public from managed
+    scope and write roles, then apply the repository's read, write, and profile
+    grants plus any additional grants. Privileges for datasets absent from the
+    repository are not restored. There is no dry-run or partial-application mode.
     """
-    dry_run = not execute
-
-    if auto:
-        role = "AUTO"
-        scope = "ALL"
-
     engine = _get_engine(db_url)
 
-    if schema_filename:
-        loader = FileSystemSchemaLoader.from_file(schema_filename)
-        dataset_schema = loader.get_dataset_from_file(schema_filename)
-        schemas = {dataset_schema.id: dataset_schema}
-        scopes = loader.get_all_scopes().values()
-    else:
-        loader = get_schema_loader(schema_url)
-        schemas = loader.get_all_datasets()
-        scopes = loader.get_all_scopes().values()
+    repository_root = schema_url
+    if schema_folder is not None:
+        repository_root = Path(schema_folder).resolve()
+        if (
+            not repository_root.is_dir()
+            or not (repository_root / "datasets").is_dir()
+            or not (repository_root / "profiles").is_dir()
+        ):
+            raise click.BadParameter(
+                "Expected a schema repository directory containing datasets and profiles "
+                f"directories, got {repository_root!s}.",
+                param_hint="schema_folder",
+            )
 
-    if profile_filename:
-        profiles = [ProfileSchema.from_file(profile_filename)]
-    else:
-        profiles = get_profile_loader(profile_url).get_all_profiles()
+    graph = JsonGraphRepository(repository_root).materialize()
 
-    if not (auto or (role and scope)):
-        click.echo(
-            "Choose --auto or specify both a --role and a --scope to be able to grant permissions"
-        )
-    elif revoke and not (set_read_permissions and set_write_permissions):
-        click.echo(
-            "Using --revoke without setting both read and write permissions is destructive."
-        )
-    else:
-        apply_schema_and_profile_permissions(
-            engine,
-            schemas,
-            profiles,
-            only_role=(None if role == "AUTO" else role),
-            only_scope=(None if scope == "ALL" else scope),
-            set_read_permissions=set_read_permissions,
-            set_write_permissions=set_write_permissions,
-            dry_run=dry_run,
-            create_roles=create_roles,
-            revoke=revoke,
-            verbose=verbose,
-            additional_grants=additional_grants,
-            all_scopes=scopes,
-        )
+    apply_schema_and_profile_permissions(
+        engine,
+        graph,
+        verbose=verbose,
+        additional_grants=additional_grants,
+    )
 
 
 def _fetch_json(location: str) -> dict[str, Any]:

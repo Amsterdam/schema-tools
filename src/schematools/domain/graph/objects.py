@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from enum import Enum
+from functools import total_ordering
 from types import MappingProxyType
 from typing import Any, ClassVar, Literal, NamedTuple, Protocol, TypeVar
 
@@ -14,7 +15,7 @@ from schematools.exceptions import (
     DatasetTableNotFound,
     DatasetVersionNotFound,
 )
-from schematools.types import Faker, Permission, PermissionLevel, SemVer
+from schematools.types import Faker, SemVer
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,6 +453,104 @@ class Scope:
 
     def __hash__(self) -> int:
         return hash(self.id)
+
+
+@total_ordering
+class PermissionLevel(Enum):
+    """Access levels ordered from no access to unrestricted reading.
+
+    Only NONE is false in a boolean check. SUBOBJECTS_ONLY permits access to
+    explicitly granted fields without granting access to the whole table.
+    """
+
+    READ = 50
+    ENCODED = 40
+    RANDOM = 30
+    LETTERS = 10
+    SUBOBJECTS_ONLY = 1
+    NONE = 0
+
+    highest = READ
+
+    @classmethod
+    def from_string(cls, value: str | None) -> PermissionLevel:
+        """Parse a case-insensitive level name, treating None as no access.
+
+        Internal names containing underscores raise ValueError; unknown names
+        raise KeyError.
+        """
+        if value is None:
+            return cls.NONE
+        if "_" in value:
+            raise ValueError("Invalid permission")
+        return cls[value.upper()]
+
+    def __str__(self) -> str:
+        return self.name
+
+    def __bool__(self) -> bool:
+        return self is not PermissionLevel.NONE
+
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, PermissionLevel):
+            return NotImplemented
+        return self.value < other.value
+
+
+@dataclass(order=True)
+class Permission:
+    """An access level with an optional parameter and diagnostic source.
+
+    Ordering compares the level and parameter; the source does not affect
+    equality or precedence. A denied permission always has source "schema".
+    Only a permission with level NONE is false in a boolean check.
+    """
+
+    level: PermissionLevel
+    sub_value: str | None = None
+    source: str | None = dataclass_field(default=None, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.level is PermissionLevel.NONE:
+            self.source = "schema"
+
+    @classmethod
+    def from_string(cls, value: str | None, source: str | None = None) -> Permission:
+        """Parse a permission such as ``read`` or ``letters:3`` with its source.
+
+        None means no access. Keep the optional parameter as text; conversion
+        and validation of a truncation length happen when transforming a value.
+        """
+        if value is None:
+            return cls(PermissionLevel.NONE, source=source)
+        parts = value.split(":", 1)
+        return cls(
+            PermissionLevel.from_string(parts[0]),
+            parts[1] if len(parts) > 1 else None,
+            source,
+        )
+
+    def __bool__(self) -> bool:
+        return bool(self.level)
+
+    def transform_function(self) -> Callable[[str | list[Any]], str | list[Any]] | None:
+        """Return a string/list truncator for LETTERS, or None for READ.
+
+        The truncator slices to the permission's integer parameter. Calling it
+        raises TypeError if the length is missing, or ValueError if it is not an
+        integer. Other permission levels raise NotImplementedError here.
+        """
+        if self.level is PermissionLevel.READ:
+            return None
+        if self.level is PermissionLevel.LETTERS:
+
+            def truncate(value: str | list[Any]) -> str | list[Any]:
+                if self.sub_value is None:
+                    raise TypeError("The letters permission requires a length.")
+                return value[: int(self.sub_value)]
+
+            return truncate
+        raise NotImplementedError(f"Unsupported permission mode: {self.level}")
 
 
 @dataclass(slots=True, eq=False)

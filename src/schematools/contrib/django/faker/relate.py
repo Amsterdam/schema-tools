@@ -13,6 +13,11 @@ logger = logging.getLogger(__name__)
 
 
 def _relation_values(model: type[DynamicModel], name: str, value: DynamicModel) -> dict[str, Any]:
+    """Return ORM attribute values linking a row to the supplied target row.
+
+    Resolve composite-key parts through layout paths. Loose relations only copy
+    the relation key, without copying separate target-key parts.
+    """
     table: PhysicalTable = model._projection
     orm_field = model._meta.get_field(name)
     column = orm_field.projection_column
@@ -21,18 +26,66 @@ def _relation_values(model: type[DynamicModel], name: str, value: DynamicModel) 
     if relation.loose:
         return attrs
     target: PhysicalTable = value._projection
-    for key in relation.target_fields:
-        path = (*column.origin.path, key.id)
-        for part in table.columns:
-            if part.origin.path == path:
-                target_column = target.source_column((key.id,))
-                target_field = value._meta.get_field(column_attribute(target, target_column))
-                attrs[column_attribute(table, part)] = target_field.value_from_object(value)
+    target_field_ids = {field.id for field in relation.target_fields}
+    for path in column.paths:
+        if len(path) < 2 or path[-1] not in target_field_ids:
+            continue
+        source_column = next(
+            (candidate for candidate in table.columns if candidate.origin.path == path),
+            None,
+        )
+        if source_column is None:
+            continue
+        target_column = target.source_column((path[-1],))
+        target_field = value._meta.get_field(column_attribute(target, target_column))
+        attrs[column_attribute(table, source_column)] = target_field.value_from_object(value)
     return attrs
 
 
+def _relate_nested_rows(
+    factory: DjangoModelFactory, models: dict[str, type[DynamicModel]]
+) -> None:
+    """Assign each existing nested row a random parent from the default version.
+
+    Update parent-key attributes in bulk. If no parent rows exist, log a warning
+    and leave the nested rows unchanged.
+    """
+    for table in factory.layout.version(
+        factory.schema.id, factory.schema.default_version
+    ).values():
+        if table.origin.purpose != "nested":
+            continue
+        relation = next((item for item in table.relationships if item.side == "parent"), None)
+        if relation is None:
+            continue
+        model = models[to_snake_case(table.id)]
+        parent_model = models[to_snake_case(relation.target.id)]
+        targets = list(parent_model._default_manager.all())
+        if not targets:
+            logger.warning("Skipping relate for %s, reason: no values", parent_model)
+            continue
+        column = table.column(relation.column)
+        name = column_attribute(table, column)
+        objects = []
+        objects = list(model._default_manager.all())
+        for obj in objects:
+            attrs = _relation_values(model, name, random.choice(targets))
+            for attr, value in attrs.items():
+                setattr(obj, attr, value)
+        if objects:
+            model._default_manager.bulk_update(objects, attrs.keys())
+
+
 def relate_datasets(*datasets: Dataset) -> None:
-    """Relate mock rows through resolved ORM attributes, never SQL shortnames."""
+    """Link existing mock rows using each dataset's default-version layout.
+
+    Assign random targets to ordinary relations, replace many-to-many through
+    rows, and attach existing nested rows to random parents. Resolve ORM
+    attributes through layout metadata rather than SQL shortnames.
+
+    Database tables and mock rows must already exist. Disabled datasets,
+    unresolved target models, and targets with no rows are skipped with warnings.
+    """
     factories = []
     for dataset in datasets:
         if not dataset.enable_db:
@@ -85,3 +138,4 @@ def relate_datasets(*datasets: Dataset) -> None:
                         attrs = _relation_values(through_model, source_name, source)
                         attrs.update(_relation_values(through_model, target_name, target))
                         through_model.objects.create(**attrs)
+        _relate_nested_rows(factory, models)

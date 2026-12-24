@@ -25,6 +25,10 @@ from schematools.cli import (
     validate_scopes,
     validate_tables,
 )
+from schematools.domain.graph.objects import Dataset as GraphDataset
+from schematools.domain.graph.objects import Graph as DomainGraph
+from schematools.domain.graph.objects import Profile as GraphProfile
+from schematools.domain.graph.objects import Scope as GraphScope
 
 
 class Publisher(SimpleNamespace):
@@ -202,102 +206,28 @@ def test_export_disposes_engine_on_exit(
     assert disposed_engines == [engine]
 
 
-def test_permissions_apply_requires_auto_or_role_and_scope(monkeypatch) -> None:
-    monkeypatch.setattr("schematools.cli._get_engine", lambda _db_url: object())
-    monkeypatch.setattr(
-        "schematools.cli.get_schema_loader",
-        lambda _url: SimpleNamespace(
-            get_all_datasets=dict,
-            get_all_scopes=dict,
-        ),
-    )
-    monkeypatch.setattr(
-        "schematools.cli.get_profile_loader",
-        lambda _url: SimpleNamespace(get_all_profiles=list),
-    )
-
-    apply_calls = []
-    monkeypatch.setattr(
-        "schematools.cli.apply_schema_and_profile_permissions",
-        lambda *args, **kwargs: apply_calls.append((args, kwargs)),
-    )
-
-    result = CliRunner().invoke(permissions_apply, ["--db-url", "postgresql://example/db"])
-
-    assert result.exit_code == 0
-    assert (
-        "Choose --auto or specify both a --role and a --scope to be able to grant permissions"
-        in result.stdout
-    )
-    assert apply_calls == []
-
-
-def test_permissions_apply_rejects_destructive_partial_revoke(monkeypatch) -> None:
-    monkeypatch.setattr("schematools.cli._get_engine", lambda _db_url: object())
-    monkeypatch.setattr(
-        "schematools.cli.get_schema_loader",
-        lambda _url: SimpleNamespace(
-            get_all_datasets=dict,
-            get_all_scopes=dict,
-        ),
-    )
-    monkeypatch.setattr(
-        "schematools.cli.get_profile_loader",
-        lambda _url: SimpleNamespace(get_all_profiles=list),
-    )
-
-    apply_calls = []
-    monkeypatch.setattr(
-        "schematools.cli.apply_schema_and_profile_permissions",
-        lambda *args, **kwargs: apply_calls.append((args, kwargs)),
-    )
-
-    result = CliRunner().invoke(
-        permissions_apply,
-        [
-            "--db-url",
-            "postgresql://example/db",
-            "--role",
-            "scope_reader",
-            "--scope",
-            "scope",
-            "--revoke",
-            "--no-write",
-        ],
-    )
-
-    assert result.exit_code == 0
-    assert (
-        "Using --revoke without setting both read and write permissions is destructive."
-        in result.stdout
-    )
-    assert apply_calls == []
-
-
-def test_permissions_apply_uses_local_schema_and_profile_files(
+def test_permissions_apply_uses_schema_repository_folder(
     monkeypatch, tmp_path: Path
 ) -> None:
     engine = object()
-    dataset_schema = SimpleNamespace(id="dataset")
-    scope_one = SimpleNamespace(id="scope_one")
-    scope_two = SimpleNamespace(id="scope_two")
-    local_loader = SimpleNamespace(
-        get_dataset_from_file=lambda _path: dataset_schema,
-        get_all_scopes=lambda: {
-            "scope_one": scope_one,
-            "scope_two": scope_two,
-        },
+    scope_one = GraphScope("scope_one")
+    scope_two = GraphScope("scope_two")
+    dataset = GraphDataset("dataset")
+    profile = GraphProfile("profile")
+    graph = DomainGraph(
+        [dataset],
+        scopes=[scope_one, scope_two],
+        profiles=[profile],
     )
-    profile = SimpleNamespace(id="profile")
+    repository_arguments = {}
 
+    (tmp_path / "datasets").mkdir()
+    (tmp_path / "profiles").mkdir()
     monkeypatch.setattr("schematools.cli._get_engine", lambda _db_url: engine)
     monkeypatch.setattr(
-        "schematools.cli.FileSystemSchemaLoader",
-        SimpleNamespace(from_file=lambda _path: local_loader),
-    )
-    monkeypatch.setattr(
-        "schematools.cli.ProfileSchema",
-        SimpleNamespace(from_file=lambda _path: profile),
+        "schematools.cli.JsonGraphRepository",
+        lambda root: repository_arguments.update(root=root)
+        or SimpleNamespace(materialize=lambda: graph),
     )
 
     apply_calls = []
@@ -306,21 +236,12 @@ def test_permissions_apply_uses_local_schema_and_profile_files(
         lambda *args, **kwargs: apply_calls.append((args, kwargs)),
     )
 
-    schema_file = tmp_path / "dataset.json"
-    profile_file = tmp_path / "profile.json"
-
     result = CliRunner().invoke(
         permissions_apply,
         [
             "--db-url",
             "postgresql://example/db",
-            "--schema-filename",
-            str(schema_file),
-            "--profile-filename",
-            str(profile_file),
-            "--auto",
-            "--execute",
-            "--create-roles",
+            str(tmp_path),
             "-v",
             "-a",
             "my_table:SELECT;consumer",
@@ -332,18 +253,47 @@ def test_permissions_apply_uses_local_schema_and_profile_files(
 
     args, kwargs = apply_calls[0]
     assert args[0] is engine
-    assert args[1] == {"dataset": dataset_schema}
-    assert args[2] == [profile]
-    assert kwargs["only_role"] is None
-    assert kwargs["only_scope"] is None
-    assert kwargs["set_read_permissions"] is True
-    assert kwargs["set_write_permissions"] is True
-    assert kwargs["dry_run"] is False
-    assert kwargs["create_roles"] is True
-    assert kwargs["revoke"] is False
+    assert args[1] is graph
+    assert repository_arguments == {"root": tmp_path.resolve()}
     assert kwargs["verbose"] == 1
     assert kwargs["additional_grants"] == ("my_table:SELECT;consumer",)
-    assert list(kwargs["all_scopes"]) == [scope_one, scope_two]
+    assert "layout" not in kwargs
+    assert "all_scopes" not in kwargs
+
+
+def test_permissions_apply_requires_datasets_and_profiles_folders(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("schematools.cli._get_engine", lambda _db_url: object())
+
+    result = CliRunner().invoke(
+        permissions_apply,
+        ["--db-url", "postgresql://example/db", str(tmp_path)],
+    )
+
+    assert result.exit_code == 2
+    assert "containing datasets and profiles directories" in result.stderr
+
+
+def test_permissions_apply_exposes_repository_argument_instead_of_legacy_options() -> None:
+    result = CliRunner().invoke(permissions_apply, ["--help"])
+
+    assert result.exit_code == 0
+    assert "SCHEMA_FOLDER" in result.stdout
+    for option in (
+        "--profile-url",
+        "--profile-filename",
+        "--schema-filename",
+        "--auto",
+        "--create-roles",
+        "--execute",
+        "--role",
+        "--scope",
+        "--read",
+        "--no-read",
+        "--write",
+        "--no-write",
+        "--revoke",
+    ):
+        assert option not in result.stdout
 
 
 def test_validate_tables_aggregates_errors_on_stderr(tmp_path: Path) -> None:

@@ -394,8 +394,9 @@ class DjangoModelFactory(Generic[M]):
 def _get_mock_fields(table: PhysicalTable) -> dict[str, BaseDeclaration]:
     """Create Factory Boy declarations for the columns in a physical table.
 
-    Join-encoded row keys are derived from identifier attributes, while relation
-    values are left for the mock-data relation pass.
+    Join-encoded row keys combine ORM attributes resolved from the column's
+    layout paths rather than inferred identifier names. Relation values are left
+    for the mock-data relation pass.
     """
     from .faker import get_field_factory
 
@@ -403,7 +404,9 @@ def _get_mock_fields(table: PhysicalTable) -> dict[str, BaseDeclaration]:
     for column in table.columns:
         attribute = column_attribute(table, column)
         if column.primary and column.encoding == "join":
-            parts = tuple(_attribute(field) for field in table.origin.table.identifier_fields)
+            parts = tuple(
+                column_attribute(table, table.source_column(path)) for path in column.paths
+            )
             fields[attribute] = LazyAttribute(
                 lambda obj, parts=parts: ".".join(str(getattr(obj, name)) for name in parts)
             )

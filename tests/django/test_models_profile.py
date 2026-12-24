@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from schematools.contrib.django.models import Profile
-from schematools.types import Permission, PermissionLevel
+from schematools.domain.graph.objects import Permission, PermissionLevel
 
 
 @pytest.mark.django_db
