@@ -31,13 +31,13 @@ from typing import Any, cast
 from urllib.parse import urlparse
 
 from schematools import MAX_TABLE_NAME_LENGTH
+from schematools.domain.graph.access import RLA_SCOPE
 from schematools.exceptions import (
     DatasetFieldNotFound,
     DatasetTableNotFound,
     SchemaObjectNotFound,
 )
 from schematools.naming import to_snake_case, toCamelCase
-from schematools.permissions.auth import RLA_SCOPE
 from schematools.types import (
     DatasetFieldSchema,
     DatasetSchema,

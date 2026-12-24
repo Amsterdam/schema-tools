@@ -11,9 +11,9 @@ import re
 import sys
 import typing
 from collections import UserDict, namedtuple
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from enum import Enum
-from functools import cached_property, total_ordering
+from functools import cached_property
 from io import BufferedReader
 from pathlib import Path
 from re import Pattern
@@ -46,6 +46,7 @@ from schematools.exceptions import (
 from schematools.naming import to_snake_case, toCamelCase
 
 if typing.TYPE_CHECKING:
+    from schematools.domain.graph.objects import Permission
     from schematools.loaders import CachedSchemaLoader
 
 ST = TypeVar("ST", bound="SchemaType")
@@ -2512,102 +2513,6 @@ class AdditionalRelationSchema(JsonDict):
         return self.get("format", "summary")
 
 
-@total_ordering
-class PermissionLevel(Enum):
-    """The various levels that can be provided on specific fields."""
-
-    # Higher values give higher preference. The numbers are arbitrary and for internal usage
-    # allowing to test test "read > encoded" for example.
-    READ = 50
-    ENCODED = 40
-    RANDOM = 30
-    LETTERS = 10
-    SUBOBJECTS_ONLY = 1  # allows to open a table only to access sub-fields
-    NONE = 0  # means no permission.
-
-    highest = READ
-
-    @classmethod
-    def from_string(cls, value: str | None) -> PermissionLevel:
-        """Cast the string value to a permission level object."""
-        if value is None:
-            return cls.NONE
-        elif "_" in value:
-            # Anything with an underscore is internal
-            raise ValueError("Invalid permission")
-        else:
-            return cls[value.upper()]
-
-    def __str__(self) -> str:
-        # Using the name as official value.
-        return self.name
-
-    def __bool__(self) -> bool:
-        """The 'none' level is recognized as "NO PERMISSION"."""
-        # more direct then reading bool(self.value) as that goes through descriptors
-        return self is not PermissionLevel.NONE
-
-    def __lt__(self, other) -> bool:
-        if not isinstance(other, PermissionLevel):
-            return NotImplemented
-
-        return self.value < other.value
-
-
-@dataclasses.dataclass(order=True)
-class Permission:
-    """The result of an authorisation check.
-
-    The extra fields in this dataclass are mainly provided for debugging purposes.
-    The dataclass can also be ordered; they get sorted by access level.
-    """
-
-    #: The permission level given by the profile
-    level: PermissionLevel
-
-    #: The extra parameter for the level (e.g. "letters:3")
-    sub_value: str | None = None
-
-    #: Who authenticated this (added for easier debugging. typically tested against)
-    source: str | None = dataclasses.field(default=None, compare=False)
-
-    def __post_init__(self) -> None:
-        if self.level is PermissionLevel.NONE:
-            # since profiles only grant permission,
-            # having no permission is always from the schema.
-            self.source = "schema"
-
-    @classmethod
-    def from_string(cls, value: str | None, source: str | None = None) -> Permission:
-        """Cast the string value to a permission level object."""
-        if value is None:
-            return cls(PermissionLevel.NONE, source=source)
-
-        parts = value.split(":", 1)  # e.g. letters:3
-        return cls(
-            level=PermissionLevel.from_string(parts[0]),
-            sub_value=(parts[1] if len(parts) > 1 else None),
-            source=source,
-        )
-
-    def __bool__(self):
-        return bool(self.level)
-
-    def transform_function(self) -> Callable[[Json], Json] | None:
-        """Adjust the value, when the permission level requires this.
-        This is needed for "letters:3", and things like "encoded".
-        """
-        if self.level is PermissionLevel.READ:
-            return None
-        elif self.level is PermissionLevel.LETTERS:
-            return lambda value: value[0 : int(self.sub_value)]
-        else:
-            raise NotImplementedError(f"Unsupported permission mode: {self.level}")
-
-
-Permission.none = Permission(level=PermissionLevel.NONE)
-
-
 class ProfileSchema(SchemaType):
     """The complete profile object.
 
@@ -2674,6 +2579,8 @@ class ProfileDatasetSchema(JsonDict):
     @cached_property
     def permissions(self) -> Permission:
         """Global permissions that are granted to the dataset. e.g. "read"."""
+        from schematools.domain.graph.objects import Permission
+
         return Permission.from_string(
             self.get("permissions"), source=f"profiles[{self._id}].dataset"
         )
@@ -2717,6 +2624,8 @@ class ProfileTableSchema(JsonDict):
     @cached_property
     def permissions(self) -> Permission:
         """Global permissions that are granted for the table, e.g. "read"."""
+        from schematools.domain.graph.objects import Permission, PermissionLevel
+
         permissions = self.get("permissions")
         source = (
             f"profiles[{self._parent_schema.profile.name}].datasets"
@@ -2743,6 +2652,8 @@ class ProfileTableSchema(JsonDict):
 
         This can be "read" or things like "letters:3".
         """
+        from schematools.domain.graph.objects import Permission
+
         source_table = (
             f"profiles[{self._parent_schema.profile.name}].datasets"
             f".{self._parent_schema.id}.tables.{self._id}"

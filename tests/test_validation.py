@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from schematools import validation
-from schematools.permissions import PUBLIC_SCOPE
+from schematools.domain.graph.access import PUBLIC_SCOPE
 from schematools.types import DatasetSchema
 from schematools.validation import (
     PROPERTIES_INTRODUCING_BREAKING_CHANGES,

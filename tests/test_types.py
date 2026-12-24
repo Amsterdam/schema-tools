@@ -5,33 +5,18 @@ import operator
 import pytest
 
 from schematools import validation
+from schematools.domain.graph.objects import Permission, PermissionLevel
 from schematools.exceptions import IncompatibleDataset, SchemaObjectNotFound, ScopeNotFound
 from schematools.types import (
     DatasetSchema,
     DatasetTableSchema,
     Export,
-    Permission,
-    PermissionLevel,
     ProfileSchema,
     Scope,
     SemVer,
 )
 
 from .test_loaders import HARRY_ONE_SCOPE, HARRY_THREE_SCOPE, HARRY_TWO_SCOPE
-
-
-def test_permission_level_ordering() -> None:
-    """Test whether enum ordering works based on the int values."""
-    assert sorted(PermissionLevel) == [
-        PermissionLevel.NONE,
-        PermissionLevel.SUBOBJECTS_ONLY,
-        PermissionLevel.LETTERS,
-        PermissionLevel.RANDOM,
-        PermissionLevel.ENCODED,
-        PermissionLevel.READ,
-    ]
-    assert PermissionLevel.highest is PermissionLevel.READ
-    assert PermissionLevel.highest is max(PermissionLevel)
 
 
 def test_geo_and_id_when_configured(schema_loader, meetbouten_schema) -> None:
