@@ -34,6 +34,13 @@ def _field_path(field: Field) -> tuple[str, ...]:
     return tuple(reversed(path))
 
 
+def _root_field(field: Field) -> Field:
+    current = field
+    while current.parent_field is not None:
+        current = current.parent_field
+    return current
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class AccessPolicy:
     """Evaluate permissions for one set of request facts against a graph.
@@ -146,7 +153,7 @@ class AccessPolicy:
         override table permissions within that profile, and field-only table
         rules do not grant access to unlisted fields.
         """
-        auth_field = field.parent_field or field
+        auth_field = _root_field(field)
         if (
             self._has_any_scope(auth_field.scopes)
             and self._has_any_scope(field.table.scopes)

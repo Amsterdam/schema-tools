@@ -112,6 +112,40 @@ def test_auth_checks_scope_hierarchy_and_preserves_permission_sources():
     assert policy.has_table_fields_access(table)
 
 
+def test_nested_field_access_requires_all_ancestor_authorization_scopes():
+    public = Scope("OPENBAAR")
+    restricted = Scope("RESTRICTED")
+    dataset = Dataset("nested", scopes=frozenset({public}))
+    table = Table("items", dataset=dataset, scopes=frozenset({public}))
+    items = Field(
+        "items",
+        table=table,
+        scopes=frozenset({restricted}),
+        type="object",
+    )
+    address = Field(
+        "address",
+        table=table,
+        parent_field=items,
+        scopes=frozenset({public}),
+        type="object",
+    )
+    street = Field(
+        "street",
+        table=table,
+        parent_field=address,
+        scopes=frozenset({public}),
+    )
+    items.subfields = (address,)
+    address.subfields = (street,)
+    table.fields = (items,)
+    dataset.versions = (DatasetVersion("v1", (table,), dataset=dataset),)
+    graph = Graph([dataset], scopes=[public, restricted])
+
+    assert not AccessPolicy(graph, ["OPENBAAR"]).has_field_access(street)
+    assert AccessPolicy(graph, ["OPENBAAR", "RESTRICTED"]).has_field_access(street)
+
+
 def test_profile_requires_all_scopes_and_exact_effective_filters():
     graph, _dataset, table, identifier, postcode = _graph_with_profile()
     scopes = ["PROFILE/VIEW", "PROFILE/EXTRA"]
