@@ -197,10 +197,11 @@ class AccessPolicy:
     def has_field_filter_access(self, field: Field) -> Permission:
         """Allow filtering only when field access and filter scopes both permit it.
 
-        Subfields use their parent's filter scopes. A successful check returns
-        READ even when the field's display permission requires a transformation.
+        Subfields use their top-level parent's filter scopes. A successful check
+        returns READ even when the field's display permission requires a
+        transformation.
         """
-        filter_field = field.parent_field or field
+        filter_field = _root_field(field)
         if not self._has_any_scope(filter_field.filter_scopes):
             return _none_permission()
         if not self.has_field_access(field):
