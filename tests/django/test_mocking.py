@@ -4,6 +4,7 @@ import json
 from collections import defaultdict
 from io import StringIO
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from django.db import ProgrammingError
@@ -12,12 +13,15 @@ from schematools.contrib.django.db import create_tables
 from schematools.contrib.django.factories import DjangoModelFactory, schema_model_mockers_factory
 from schematools.contrib.django.faker import get_field_factory
 from schematools.contrib.django.faker.create import create_data_for
-from schematools.contrib.django.faker.relate import relate_datasets
+from schematools.contrib.django.faker.relate import _relation_values, relate_datasets
 from schematools.contrib.django.management.commands import (
     create_mock_data,
     relate_mock_data,
     truncate_tables,
 )
+from schematools.contrib.django.models import DynamicModel
+from schematools.db.layout import Column, Origin, PhysicalTable, Relationship
+from schematools.domain.graph.objects import Dataset, Field, Table
 from schematools.naming import to_snake_case
 from tests.django.utils import get_models
 
@@ -201,6 +205,82 @@ def test_mocking_adds_nm_relations(
                 str(tmo.kadastraleobjecten_volgnummer),
             ]
         )
+
+
+def test_relation_values_skip_single_key_through_identifier_parts():
+    dataset = Dataset("relations")
+    source_table = Table("source", dataset=dataset)
+    target_table = Table("target", dataset=dataset)
+    source_id = Field("id", table=source_table)
+    target_id = Field("id", table=target_table)
+    relation_field = Field("targets", table=source_table, relation=None)
+    source_table.fields = (source_id, relation_field)
+    source_table.identifier_fields = (source_id,)
+    target_table.fields = (target_id,)
+    target_table.identifier_fields = (target_id,)
+
+    source_projection = PhysicalTable(
+        "source",
+        "public",
+        "source",
+        Origin(source_table),
+        (Column("id", "string", Origin(source_table, source_id, ("id",))),),
+    )
+    through_projection = PhysicalTable(
+        "source_targets",
+        "public",
+        "source_targets",
+        Origin(source_table, relation_field, purpose="through"),
+        (
+            Column(
+                "source_id",
+                "string",
+                Origin(source_table, relation_field, ("source",), "through-source"),
+                paths=(("source", "id"),),
+            ),
+        ),
+        relationships=(
+            Relationship("source_id", source_table, (source_id,), side="source"),
+        ),
+    )
+
+    class ModelField:
+        attname = "source_id"
+        projection_column = through_projection.columns[0]
+        target_field = type("TargetField", (), {"value_from_object": lambda _, value: value.id})()
+
+    class ThroughMeta:
+        def get_field(self, name):
+            assert name == "source"
+            return ModelField()
+
+    class SourceMeta:
+        def get_field(self, name):
+            assert name == "id"
+            return type(
+                "TargetField",
+                (),
+                {"value_from_object": lambda _, value: value.id},
+            )()
+
+    class Source:
+        _projection = source_projection
+        _meta = SourceMeta()
+
+        def __init__(self, value):
+            self.id = value
+
+    class Through:
+        _projection = through_projection
+        _meta = ThroughMeta()
+
+    assert _relation_values(
+        cast(type[DynamicModel], Through),
+        "source",
+        cast(DynamicModel, Source("source-1")),
+    ) == {
+        "source_id": "source-1"
+    }
 
 
 @pytest.mark.django_db

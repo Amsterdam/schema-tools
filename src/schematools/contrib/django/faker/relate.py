@@ -30,7 +30,12 @@ def _relation_values(model: type[DynamicModel], name: str, value: DynamicModel) 
     for path in column.paths:
         if len(path) < 2 or path[-1] not in target_field_ids:
             continue
-        source_column = table.source_column(path)
+        source_column = next(
+            (candidate for candidate in table.columns if candidate.origin.path == path),
+            None,
+        )
+        if source_column is None:
+            continue
         target_column = target.source_column((path[-1],))
         target_field = value._meta.get_field(column_attribute(target, target_column))
         attrs[column_attribute(table, source_column)] = target_field.value_from_object(value)
