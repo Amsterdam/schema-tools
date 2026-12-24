@@ -28,7 +28,6 @@ dependencies = [
     "mappyfile==1.2.0",
     "meteorjson[orjson] == 3.13.0",
     "more-ds==0.0.6",
-    "more-itertools==11.2.1",
     "pg-grant==0.4.0",
     "psycopg==3.3.10",
     "python-dateutil==4.0.0",
