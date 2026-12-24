@@ -26,8 +26,9 @@ dependencies = [
     "jsonlines==4.0.0",
     "jsonschema[format]==4.26.0",
     "mappyfile==1.2.0",
+    "meteorjson[orjson] == 3.13.0",
     "more-ds==0.0.6",
-    "orjson==3.13.0",
+    "more-itertools==11.2.1",
     "pg-grant==0.4.0",
     "psycopg==3.3.10",
     "python-dateutil==4.0.0",
@@ -41,11 +42,11 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "ruff==0.17.7",
-    "ty==1.4.0",
+    "ruff==0.17.8",
+    "ty==1.5.0",
     "types-requests==2.33.0.20261030",
     "types-click==7.1.8",
-    "types-python-dateutil==2.9.0.20261122",
+    "types-python-dateutil==2.9.0.20261218",
     "pre-commit==4.7.0",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
@@ -55,6 +56,10 @@ dev = [
     "sqlalchemy-utils==0.43.0",
 ]
 
+# For Dependabot tracking only; excluded from production
+# Replace meteorjson with orjson when CVE's are patched
+orjson = ["orjson==3.13.0"]
+
 [project.optional-dependencies]
 django = [
     "django >= 4.2, < 6.0, != 5.0, !=5.1",
@@ -63,7 +68,7 @@ django = [
     "factory_boy==3.3.3",
 ]
 databricks = [
-    "databricks-sdk==0.176.0"
+    "databricks-sdk==0.178.0"
 ]
 
 [project.scripts]
@@ -75,7 +80,7 @@ Homepage = "https://github.com/amsterdam/schema-tools"
 Repository = "https://github.com/amsterdam/schema-tools"
 
 [build-system]
-requires = ["uv_build>=0.11.21,<0.14.0"]
+requires = ["uv_build>=0.11.21,<0.15.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
