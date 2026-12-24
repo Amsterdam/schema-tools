@@ -63,7 +63,7 @@ orjson = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = "==8.5.1" },
-    { name = "databricks-sdk", marker = "extra == 'databricks'", specifier = "==0.178.0" },
+    { name = "databricks-sdk", marker = "extra == 'databricks'", specifier = "==0.179.0" },
     { name = "deepdiff", specifier = "==9.3.0" },
     { name = "django", marker = "extra == 'django'", specifier = ">=4.2,!=5.0,!=5.1,<6.0" },
     { name = "django-environ", marker = "extra == 'django'", specifier = "==0.14.0" },
@@ -496,7 +496,7 @@ wheels = [
 
 [[package]]
 name = "databricks-sdk"
-version = "0.178.0"
+version = "0.179.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -505,9 +505,9 @@ dependencies = [
     { name = "requests" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/89/dd/f26ba70aff12fbece1cf4208eee995a699454ee43f99347af0245675762b/databricks_sdk-0.178.0.tar.gz", hash = "sha256:43ebe78a2354dc98910808d379c532f49c7e9702d9576b910920c82f4afe8736", size = 1455897, upload-time = "2026-12-17T05:24:03.798Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f5/f6/485127e4c2e74f2b5f593f51e3ca1df87fa8c0a889aed3fd11065224b5ce/databricks_sdk-0.179.0.tar.gz", hash = "sha256:696a5150f6cb1e665be4c99c322d19cf7068ea18ef793bfd5cb784eb2ff4065a", size = 1472732, upload-time = "2026-12-21T05:26:34.523Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f7/a1/8fa35e139392734b6ddbd3e3a12eafb19b53a702af9990d2196922d92d09/databricks_sdk-0.178.0-py3-none-any.whl", hash = "sha256:2edd0ca18ce994721ecec8996338569b3888d9b24edbf04fe53b5515a43d3022", size = 1396732, upload-time = "2026-12-17T05:24:02.418Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/a5/553380cc4698a9c483ddacb8f6fae17cf0a3cec6d5ba218bb2ad73db673d/databricks_sdk-0.179.0-py3-none-any.whl", hash = "sha256:361cb8ec8e3229c272bb37596140aaf9be6eb54a642349c105feaf3b2badecf8", size = 1414466, upload-time = "2026-12-21T05:26:33.097Z" },
 ]
 
 [[package]]
