@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import orjson
+import meteorjson as orjson
 import pytest
 import sqlalchemy_utils
 from click.testing import CliRunner

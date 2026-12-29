@@ -1,3 +1,7 @@
+# 2026-12-29 (9.14.11.post1)
+
+* Fix possible import failure
+
 # 2026-12-23 (9.14.11)
 
 * Security fix

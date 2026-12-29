@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from pathlib import PosixPath
 from typing import Any
 
-import orjson
+import meteorjson as orjson
 from shapely.geometry import shape
 
 from schematools.types import DatasetFieldSchema, DatasetTableSchema

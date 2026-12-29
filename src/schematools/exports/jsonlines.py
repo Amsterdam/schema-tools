@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import IO, Any
 
 import jsonlines
-import orjson
+import meteorjson as orjson
 from sqlalchemy import Column, MetaData
 from sqlalchemy.sql.elements import ColumnElement
 
