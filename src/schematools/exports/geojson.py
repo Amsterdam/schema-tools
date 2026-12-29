@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from decimal import Decimal
 from typing import IO, Any
 
-import orjson
+import meteorjson as orjson
 from sqlalchemy import Column, MetaData
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -40,7 +40,6 @@ class GeoJsonExporter(BaseExporter):
         srid: str | None,
     ):
         _, query = self._get_query(table, columns, temporal_clause)
-
 
         try:
             # Write header
