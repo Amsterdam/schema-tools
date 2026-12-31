@@ -63,7 +63,7 @@ orjson = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = "==8.5.1" },
-    { name = "databricks-sdk", marker = "extra == 'databricks'", specifier = "==0.178.0" },
+    { name = "databricks-sdk", marker = "extra == 'databricks'", specifier = "==0.180.0" },
     { name = "deepdiff", specifier = "==9.3.0" },
     { name = "django", marker = "extra == 'django'", specifier = ">=4.2,!=5.0,!=5.1,<6.0" },
     { name = "django-environ", marker = "extra == 'django'", specifier = "==0.14.0" },
@@ -79,8 +79,8 @@ requires-dist = [
     { name = "meteorjson", specifier = "==3.13.0" },
     { name = "more-ds", specifier = "==0.0.6" },
     { name = "more-itertools", specifier = "==11.2.1" },
-    { name = "pg-grant", specifier = "==0.4.0" },
-    { name = "psycopg", specifier = "==3.3.10" },
+    { name = "pg-grant", specifier = "==0.5.0" },
+    { name = "psycopg", specifier = "==3.3.11" },
     { name = "python-dateutil", specifier = "==4.0.0" },
     { name = "python-string-utils", specifier = "==1.0.0" },
     { name = "remote-pdb", specifier = "==2.1.0" },
@@ -496,7 +496,7 @@ wheels = [
 
 [[package]]
 name = "databricks-sdk"
-version = "0.178.0"
+version = "0.180.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -505,9 +505,9 @@ dependencies = [
     { name = "requests" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/89/dd/f26ba70aff12fbece1cf4208eee995a699454ee43f99347af0245675762b/databricks_sdk-0.178.0.tar.gz", hash = "sha256:43ebe78a2354dc98910808d379c532f49c7e9702d9576b910920c82f4afe8736", size = 1455897, upload-time = "2026-12-17T05:24:03.798Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/57/35/7c9aeab7b10bbe6c9addd565d761fafaabeebaf1f84449e4a7f50232102f/databricks_sdk-0.180.0.tar.gz", hash = "sha256:9450bdaf73adacb6cc961f25432f9242a634a6ac68e5629a03719643f6a50ac7", size = 1475512, upload-time = "2026-12-22T04:24:36.613Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f7/a1/8fa35e139392734b6ddbd3e3a12eafb19b53a702af9990d2196922d92d09/databricks_sdk-0.178.0-py3-none-any.whl", hash = "sha256:2edd0ca18ce994721ecec8996338569b3888d9b24edbf04fe53b5515a43d3022", size = 1396732, upload-time = "2026-12-17T05:24:02.418Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/02/bcb9ab0f0299531fec5bc1b35c5f53aef0486916ea3417b821bdf8b9c136/databricks_sdk-0.180.0-py3-none-any.whl", hash = "sha256:6d4912af666e165e647fb70941fc078b58f6d57120828f6c6c89a0b3b5f0a459", size = 1417091, upload-time = "2026-12-22T04:24:35.131Z" },
 ]
 
 [[package]]
@@ -574,18 +574,18 @@ wheels = [
 
 [[package]]
 name = "django-gisserver"
-version = "2.7.2"
+version = "2.7.4.post1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "defusedxml" },
     { name = "django" },
     { name = "lru-dict" },
-    { name = "orjson" },
+    { name = "meteorjson", extra = ["orjson"] },
     { name = "pyproj" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/21/2e/258f87f9c6af9c5dbb8e8523d9e67a1f3dd3f7c0131dbb2dc034474f361b/django_gisserver-2.7.2.tar.gz", hash = "sha256:aee80ed0d920b12c888f3def4a34e2e707f3e93064ee55c7f71eb5f8078cfcdb", size = 175888, upload-time = "2026-12-16T10:46:34.605Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/91/2a/1074692c305bf3c649657a8fe8832322ad9e844550262d50b7aa6f6db3f0/django_gisserver-2.7.4.post1.tar.gz", hash = "sha256:a5a6c6721f24663d3b45b59792efe2cc20e842da16fbb33097086541060802d8", size = 176018, upload-time = "2026-12-23T16:13:48.075Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c8/dd/33fc1b10b3d69ce6fdec334d2fe8e3236d40ca0d82b48df2f834c1ddda5c/django_gisserver-2.7.2-py3-none-any.whl", hash = "sha256:933041133ac5f4a78597ee8dd4cca22fb722360c5fa5462b791929e7db77bf7b", size = 204719, upload-time = "2026-12-16T10:46:33.288Z" },
+    { url = "https://files.pythonhosted.org/packages/60/60/ceb5ebae6bde2931a729bee58acf7328a6ad1a6573079d734eeac1d65435/django_gisserver-2.7.4.post1-py3-none-any.whl", hash = "sha256:d3ff9a991a0a2f5d68c7be21106e99b254c201ff91e9b7a0d6d31f80a37b3c47", size = 204789, upload-time = "2026-12-23T16:13:46.635Z" },
 ]
 
 [[package]]
@@ -1014,6 +1014,23 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ce/46/2642247cc775537364016d84f1577dc4d468f68c619d2e3746dffdc33144/meteorjson-3.13.0-cp315-cp315-win_arm64.whl", hash = "sha256:28b60c6c6b9fd417707c2bffd020780d737267446f2d3aa403c7c29e98fbec04", size = 125891, upload-time = "2026-12-09T17:06:30.458Z" },
 ]
 
+[package.optional-dependencies]
+orjson = [
+    { name = "meteorjson-orjson" },
+]
+
+[[package]]
+name = "meteorjson-orjson"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "meteorjson" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/52/89/a95b8da0b21bb1987bd553984fa083ed4eeae6e4e3e67e715b6c348eea77/meteorjson_orjson-0.1.0.tar.gz", hash = "sha256:b43973a9496bf1c36de33bd3a065e1031f2fc6e3c6779024d774e8c3ba02a652", size = 1594, upload-time = "2026-12-09T16:30:04.871Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7e/27/8a3aabac89abee7eac62dec376244d9433224db29dbe7dfe4b9ca708f4c8/meteorjson_orjson-0.1.0-py3-none-any.whl", hash = "sha256:a6fb3a285d6a8388b5aaf9de3ff721acedcb3b195a98c9767f4ede9998e6db40", size = 3712, upload-time = "2026-12-09T16:30:03.676Z" },
+]
+
 [[package]]
 name = "more-ds"
 version = "0.0.6"
@@ -1198,14 +1215,14 @@ wheels = [
 
 [[package]]
 name = "pg-grant"
-version = "0.4.0"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ad/43/bf438f7bea4b587d08fd6a9b0048d287617b3b1133422f5950175f0138e5/pg_grant-0.4.0.tar.gz", hash = "sha256:1dd86acfd55e02e20d22fed50b9c39ce2dfa7f11d26c575658b49f06155348d4", size = 28985, upload-time = "2023-02-13T12:39:07.088Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/79/c5/5fa8a596d5f61691e168036a8977374a3978dffdde14affc7c1d85cfb9f4/pg_grant-0.5.0.tar.gz", hash = "sha256:065c7c54f532e71816485c31fa35c58048e1d6bc6883f3e67b4c8b0ec0ad436e", size = 95052, upload-time = "2026-12-26T20:23:02.905Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b1/f6/5fb9696cf942f67f0abf9c3efe2b64a90e871cd75449bb7b4c5c8d5f12f3/pg_grant-0.4.0-py2.py3-none-any.whl", hash = "sha256:a8ce43af0bf2775bca882739b46300bcd3d283914266410779e14c79dda92206", size = 20404, upload-time = "2023-02-13T12:39:05.846Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/40/10d591c5109002a976b4f71258c6159bbee5a43c76aaa1c9d9b42dd8f19a/pg_grant-0.5.0-py3-none-any.whl", hash = "sha256:a53e106e7d52754206f6d1021b2e296f07e76e701349524cd61e43f68300592a", size = 16115, upload-time = "2026-12-26T20:23:01.862Z" },
 ]
 
 [[package]]
@@ -1268,15 +1285,15 @@ wheels = [
 
 [[package]]
 name = "psycopg"
-version = "3.3.10"
+version = "3.3.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "typing-extensions", marker = "python_full_version < '3.13'" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ec/4b/efb6c1e76188dac8eae5cf0f097eac7fc0af28691225bb673e3a19804a30/psycopg-3.3.10.tar.gz", hash = "sha256:29583a16c32c3472839df753e4297ce1b02511b3b0204d7f8e90c53de6a1d972", size = 179912, upload-time = "2026-12-08T10:27:06.183Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/dd/4d/f5955b4ab84f3625b65c54748def895646da82b5c98a89c59680401245c0/psycopg-3.3.11.tar.gz", hash = "sha256:4def5804265c295cf4ceb25687864f9e1dcb10960d2aa3696f00976e8c4583c4", size = 181017, upload-time = "2026-12-23T12:50:46.174Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1d/e2/120aaa052dc648146e36ff001181b0611d15bd5b8121b16a510cf5b37b84/psycopg-3.3.10-py3-none-any.whl", hash = "sha256:a0c6910e905c0bf28ece8a5c6374ecacdb21c32938dc376090add4b59b433440", size = 228268, upload-time = "2026-12-08T10:21:42.124Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/b2/6d06a808607fd17bd53f2ea5af1f743b59ec798b3619d4fec29e6804f826/psycopg-3.3.11-py3-none-any.whl", hash = "sha256:df7bcaeacddfe33dd05bf8d83b1ea575af3a1f79346f6a675f5f78d32eccc94e", size = 229589, upload-time = "2026-12-23T12:48:32.824Z" },
 ]
 
 [[package]]
